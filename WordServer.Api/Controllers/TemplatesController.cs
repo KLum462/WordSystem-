@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WordClient.Core.Models;
+using WordClient.Core.Services;
 using WordServer.Api.Data;
 using WordServer.Api.Data.Entities;
 
@@ -104,6 +107,85 @@ namespace WordServer.Api.Controllers
             await _db.SaveChangesAsync();
 
             return CreatedAtAction(nameof(GetTemplateById), new { id = dto.Id }, MapToDto(entity));
+        }
+
+        [HttpPost("import")]
+        [RequestSizeLimit(104_857_600)]
+        [RequestFormLimits(MultipartBodyLengthLimit = 104_857_600)]
+        public async Task<IActionResult> ImportTemplateFromWordFile(
+            IFormFile? file,
+            [FromForm] string? id = null,
+            [FromForm] string? name = null,
+            [FromForm] string? description = null,
+            [FromForm] int? categoryId = null)
+        {
+            if (file == null || file.Length == 0)
+            {
+                return BadRequest(new ErrorResponse { Error = "A non-empty .docx or .dotx file is required." });
+            }
+
+            if (file.Length > 104_857_600)
+            {
+                return StatusCode(StatusCodes.Status413PayloadTooLarge, new ErrorResponse
+                {
+                    Error = $"Template file '{file.FileName}' exceeds maximum allowed limit of 100 MB."
+                });
+            }
+
+            var originalFileName = Path.GetFileName(file.FileName);
+            var ext = Path.GetExtension(originalFileName);
+            if (!string.Equals(ext, ".docx", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(ext, ".dotx", StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new ErrorResponse { Error = "Only .docx and .dotx Word template files are supported." });
+            }
+
+            if (categoryId.HasValue && !await _db.TemplateCategories.AnyAsync(c => c.Id == categoryId.Value))
+            {
+                return BadRequest(new ErrorResponse { Error = $"Template category #{categoryId.Value} does not exist." });
+            }
+
+            DocumentDto extracted;
+            try
+            {
+                using var ms = new MemoryStream();
+                await file.CopyToAsync(ms);
+                ms.Position = 0;
+                extracted = OpenXmlTemplateExtractor.ExtractDocumentFromStream(ms, originalFileName, id, name);
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new ErrorResponse { Error = $"Failed to parse Word template '{originalFileName}': {ex.Message}" });
+            }
+
+            var templateId = string.IsNullOrWhiteSpace(id)
+                ? $"tpl-{Guid.NewGuid().ToString("N").Substring(0, 8)}"
+                : id.Trim();
+
+            if (await _db.Templates.AnyAsync(t => t.Id == templateId))
+            {
+                return Conflict(new ErrorResponse { Error = $"Template with ID '{templateId}' already exists." });
+            }
+
+            var templateName = !string.IsNullOrWhiteSpace(name) ? name.Trim() : extracted.Title;
+            var templateDescription = !string.IsNullOrWhiteSpace(description) ? description.Trim() : extracted.Metadata.Description;
+
+            var entity = new TemplateEntity
+            {
+                Id = templateId,
+                Name = templateName,
+                Description = templateDescription,
+                CategoryId = categoryId,
+                DocumentStructureJson = JsonSerializer.Serialize(extracted.Content, JsonOptions),
+                SettingsJson = JsonSerializer.Serialize(extracted.Settings, JsonOptions),
+                MetadataJson = JsonSerializer.Serialize(extracted.Metadata, JsonOptions),
+                CreatedAt = DateTime.UtcNow
+            };
+
+            _db.Templates.Add(entity);
+            await _db.SaveChangesAsync();
+
+            return CreatedAtAction(nameof(GetTemplateById), new { id = templateId }, MapToDto(entity));
         }
 
         [HttpPut("{id}")]

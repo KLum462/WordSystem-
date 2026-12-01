@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Text;
 using System.Text.Json;
 using WordClient.Core.Models;
+using WordClient.Core.Operations;
 using WordServer.Api.Data;
 using WordServer.Api.Data.Entities;
 using WordServer.Api.Middleware;
@@ -135,8 +136,12 @@ namespace WordServer.Api.Controllers
                 });
             }
 
-            var op = TextProcessingService.GetOperation(request);
-            var processedText = op.Process(request.Text);
+            if (!TextProcessingService.TryGetOperation(request, out var op, out var error))
+            {
+                return BadRequest(new ErrorResponse { Error = error });
+            }
+
+            _textService.TryProcess(request.Text, op, out var processedText, out _);
 
             var docId = string.IsNullOrWhiteSpace(request.Id) ? "doc-proc" : request.Id.Trim();
             _db.ProcessingHistory.Add(new ProcessingHistoryEntity
@@ -151,7 +156,7 @@ namespace WordServer.Api.Controllers
             await _db.SaveChangesAsync();
 
             var paragraphs = request.Text.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
-            var words = request.Text.Split(new[] { ' ', '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            var words = TextAnalysisHelper.SplitWords(request.Text);
 
             return Ok(new DocumentProcessResponse
             {

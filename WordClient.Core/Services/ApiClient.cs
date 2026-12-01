@@ -240,7 +240,7 @@ namespace WordClient.Core.Services
             return doc;
         }
 
-        public async Task<string> ProcessSelectedTextAsync(string text, string operation = "uppercase", string? documentId = null)
+        public async Task<string> ProcessSelectedTextAsync(string text, string operation = TextOperations.DefaultOperationName, string? documentId = null)
         {
             if (text == null)
                 throw new ArgumentNullException(nameof(text));
@@ -270,7 +270,7 @@ namespace WordClient.Core.Services
             return result?.Result ?? string.Empty;
         }
 
-        public async Task<DocumentProcessResponse> ProcessDocumentAsync(string docId, string text, string operation = "uppercase")
+        public async Task<DocumentProcessResponse> ProcessDocumentAsync(string docId, string text, string operation = TextOperations.DefaultOperationName)
         {
             if (string.IsNullOrEmpty(text))
                 throw new ArgumentException("Document text cannot be empty.", nameof(text));
@@ -432,6 +432,67 @@ namespace WordClient.Core.Services
 
             var content = await response.Content.ReadAsStringAsync();
             return JsonSerializer.Deserialize<TemplateDto>(content, JsonOptions) ?? template;
+        }
+
+        public async Task<TemplateDto> ImportTemplateFileAsync(
+            string filePath,
+            string? name = null,
+            string? description = null,
+            int? categoryId = null)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+                throw new FileNotFoundException($"Template file not found: {filePath}", filePath);
+
+            var fileInfo = new FileInfo(filePath);
+            if (!string.Equals(fileInfo.Extension, ".docx", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(fileInfo.Extension, ".dotx", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Only .docx and .dotx files can be imported as templates.");
+            }
+
+            if (fileInfo.Length > _config.MaxFileSizeBytes)
+            {
+                throw new InvalidOperationException(
+                    $"File '{fileInfo.Name}' ({fileInfo.Length / 1024.0 / 1024.0:F2} MB) exceeds maximum allowed limit of {_config.MaxFileSizeBytes / 1024.0 / 1024.0:F0} MB.");
+            }
+
+            ClientLogger.LogInfo($"Importing Word template '{fileInfo.Name}' to server JSON template...");
+
+            byte[] fileBytes;
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var ms = new MemoryStream())
+            {
+                await fs.CopyToAsync(ms);
+                fileBytes = ms.ToArray();
+            }
+
+            var multipart = new MultipartFormDataContent();
+            var fileContent = new ByteArrayContent(fileBytes);
+            fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+            multipart.Add(fileContent, "file", fileInfo.Name);
+
+            if (!string.IsNullOrWhiteSpace(name))
+                multipart.Add(new StringContent(name!.Trim(), Encoding.UTF8), "name");
+            if (!string.IsNullOrWhiteSpace(description))
+                multipart.Add(new StringContent(description!.Trim(), Encoding.UTF8), "description");
+            if (categoryId.HasValue)
+                multipart.Add(new StringContent(categoryId.Value.ToString(), Encoding.UTF8), "categoryId");
+
+            var request = new HttpRequestMessage(HttpMethod.Post, "api/templates/import")
+            {
+                Content = multipart
+            };
+            AddApiKeyHeader(request);
+
+            var response = await SendWithRetryAsync(request);
+            if (!response.IsSuccessStatusCode)
+            {
+                var err = await response.Content.ReadAsStringAsync();
+                throw new InvalidOperationException($"Failed to import template (HTTP {(int)response.StatusCode}): {err}");
+            }
+
+            var content = await response.Content.ReadAsStringAsync();
+            return JsonSerializer.Deserialize<TemplateDto>(content, JsonOptions) ?? new TemplateDto();
         }
 
         public async Task<TemplateDto> UpdateTemplateAsync(string id, TemplateDto template)

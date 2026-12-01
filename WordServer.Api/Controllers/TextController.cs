@@ -1,3 +1,5 @@
+using System;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using WordClient.Core.Models;
 using WordClient.Core.Operations;
@@ -34,8 +36,13 @@ namespace WordServer.Api.Controllers
                 return BadRequest(new ErrorResponse { Error = "Text cannot be null." });
             }
 
-            var op = TextProcessingService.GetOperation(request);
-            var result = op.Process(request.Text);
+            if (!TextProcessingService.TryGetOperation(request, out var op, out var error))
+            {
+                return BadRequest(new ErrorResponse { Error = error });
+            }
+
+            _textService.TryProcess(request.Text, op, out var result, out _);
+
             var historyEntry = new ProcessingHistoryEntity
             {
                 DocumentId = string.IsNullOrWhiteSpace(request.DocumentId) ? "selected-text" : request.DocumentId.Trim(),

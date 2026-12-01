@@ -4,6 +4,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Windows.Forms;
 using WordClient.Core.Configuration;
 using WordClient.Core.Models;
@@ -156,8 +157,8 @@ namespace WordVstoAddIn
                 {
                     using var openDlg = new OpenFileDialog
                     {
-                        Title = "Открыть существующий документ Word (.docx)",
-                        Filter = "Документы Word (*.docx)|*.docx|Все файлы (*.*)|*.*",
+                        Title = "Открыть существующий документ или шаблон Word (.docx, .dotx)",
+                        Filter = "Документы и шаблоны Word (*.docx;*.dotx)|*.docx;*.dotx|Все файлы (*.*)|*.*",
                         CheckFileExists = true
                     };
 
@@ -485,9 +486,6 @@ namespace WordVstoAddIn
         {
             try
             {
-                using var wordService = new WordDocumentService(Globals.ThisAddIn?.Application);
-                var extractedDoc = wordService.ExtractDocumentStructure();
-
                 using var api = new ApiClient();
                 List<TemplateCategoryDto> categories;
                 try
@@ -499,8 +497,34 @@ namespace WordVstoAddIn
                     categories = new List<TemplateCategoryDto>();
                 }
 
-                var dialogResult = RibbonDialogs.PromptSaveTemplate($"Шаблон: {extractedDoc.Title}", categories);
+                string defaultTitle = "Новый шаблон";
+                try
+                {
+                    using var wsPreview = new WordDocumentService(Globals.ThisAddIn?.Application);
+                    defaultTitle = Path.GetFileNameWithoutExtension(wsPreview.GetActiveDocumentFileInfo().Name);
+                }
+                catch { }
+
+                var dialogResult = RibbonDialogs.PromptSaveTemplate($"Шаблон: {defaultTitle}", categories);
                 if (dialogResult == null) return;
+
+                DocumentDto extractedDoc;
+                if (dialogResult.Value.FromFile)
+                {
+                    using var openDlg = new OpenFileDialog
+                    {
+                        Title = "Выберите файл шаблона Word (.dotx / .docx)",
+                        Filter = "Шаблоны и документы Word (*.dotx;*.docx)|*.dotx;*.docx|Все файлы (*.*)|*.*",
+                        CheckFileExists = true
+                    };
+                    if (openDlg.ShowDialog() != DialogResult.OK) return;
+                    extractedDoc = WordDocumentService.ExtractDocumentFromFile(openDlg.FileName, overrideTitle: dialogResult.Value.Name);
+                }
+                else
+                {
+                    using var wordService = new WordDocumentService(Globals.ThisAddIn?.Application);
+                    extractedDoc = wordService.ExtractDocumentStructure();
+                }
 
                 var templateDto = new TemplateDto
                 {
@@ -515,8 +539,34 @@ namespace WordVstoAddIn
 
                 var saved = await api.SaveTemplateAsync(templateDto);
 
+                string jsonExportNote = string.Empty;
+                if (dialogResult.Value.ExportJson)
+                {
+                    using var saveJsonDlg = new SaveFileDialog
+                    {
+                        Title = "Сохранить JSON-шаблон на диск",
+                        Filter = "JSON файлы (*.json)|*.json",
+                        DefaultExt = "json",
+                        FileName = $"{saved.Id}.json"
+                    };
+                    if (saveJsonDlg.ShowDialog() == DialogResult.OK)
+                    {
+                        var jsonText = JsonSerializer.Serialize(saved, new JsonSerializerOptions
+                        {
+                            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                            WriteIndented = true,
+                            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+                        });
+                        File.WriteAllText(saveJsonDlg.FileName, jsonText, Encoding.UTF8);
+                        jsonExportNote = $"\r\nJSON сохранён в: {saveJsonDlg.FileName}";
+                    }
+                }
+
+                int blocksCount = saved.Content.Blocks?.Count ?? 0;
+                int stylesCount = saved.Settings.Styles?.Count ?? 0;
                 MessageBox.Show(
-                    $"Шаблон «{saved.Name}» (ID: {saved.Id}) успешно сохранён!\r\nАбзацев: {saved.Content.Paragraphs.Count}, таблиц: {saved.Content.Tables.Count}.",
+                    $"Шаблон «{saved.Name}» (ID: {saved.Id}) успешно сохранён!\r\n" +
+                    $"Блоков: {blocksCount}, абзацев: {saved.Content.Paragraphs.Count}, таблиц: {saved.Content.Tables.Count}, стилей: {stylesCount}.{jsonExportNote}",
                     "Шаблон сохранён",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);

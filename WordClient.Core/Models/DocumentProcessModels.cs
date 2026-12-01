@@ -1,4 +1,5 @@
 using System;
+using WordClient.Core.Operations;
 
 namespace WordClient.Core.Models
 {
@@ -6,7 +7,7 @@ namespace WordClient.Core.Models
     {
         public string? Id { get; set; }
         public string Text { get; set; } = string.Empty;
-        public string Operation { get; set; } = "uppercase";
+        public string Operation { get; set; } = TextOperations.DefaultOperationName;
     }
 
     public class DocumentProcessResponse

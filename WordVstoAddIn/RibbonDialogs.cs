@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
 using WordClient.Core.Models;
+using WordClient.Core.Operations;
 using WordClient.Core.Services;
 
 namespace WordVstoAddIn
@@ -24,7 +25,7 @@ namespace WordVstoAddIn
 
     internal sealed class SendDocumentOptions
     {
-        public string Operation { get; set; } = "uppercase";
+        public string Operation { get; set; } = TextOperations.DefaultOperationName;
         public InsertLocation Location { get; set; } = InsertLocation.EndOfDocument;
         public bool UploadDocxFile { get; set; }
     }
@@ -330,7 +331,7 @@ namespace WordVstoAddIn
 
             if (form.ShowDialog() != DialogResult.OK) return null;
 
-            string opResult = cmbOp.SelectedItem?.ToString() ?? "uppercase";
+            string opResult = cmbOp.SelectedItem?.ToString() ?? TextOperations.DefaultOperationName;
             var locResult = (InsertLocation)Math.Max(0, cmbLoc.SelectedIndex);
             return (opResult, locResult);
         }
@@ -382,7 +383,7 @@ namespace WordVstoAddIn
 
             return new SendDocumentOptions
             {
-                Operation = cmbOp.SelectedItem?.ToString() ?? "uppercase",
+                Operation = cmbOp.SelectedItem?.ToString() ?? TextOperations.DefaultOperationName,
                 Location = (InsertLocation)Math.Max(0, cmbLoc.SelectedIndex),
                 UploadDocxFile = chkUpload.Checked
             };
@@ -467,29 +468,29 @@ namespace WordVstoAddIn
             return (txtFind.Text, txtRep.Text);
         }
 
-        public static (string Name, string Description, int? CategoryId)? PromptSaveTemplate(
+        public static (string Name, string Description, int? CategoryId, bool FromFile, bool ExportJson)? PromptSaveTemplate(
             string defaultName,
             List<TemplateCategoryDto> categories)
         {
             using var form = new Form
             {
-                Text = "Сохранить документ как шаблон",
-                Width = 450,
-                Height = 275,
+                Text = "Сохранить документ как JSON-шаблон",
+                Width = 460,
+                Height = 335,
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 StartPosition = FormStartPosition.CenterScreen,
                 MaximizeBox = false,
                 MinimizeBox = false
             };
 
-            var lblName = new Label { Left = 16, Top = 14, Width = 400, Text = "Название шаблона:" };
-            var txtName = new TextBox { Left = 16, Top = 36, Width = 400, Text = defaultName };
+            var lblName = new Label { Left = 16, Top = 14, Width = 410, Text = "Название шаблона:" };
+            var txtName = new TextBox { Left = 16, Top = 36, Width = 410, Text = defaultName };
 
-            var lblDesc = new Label { Left = 16, Top = 70, Width = 400, Text = "Описание:" };
-            var txtDesc = new TextBox { Left = 16, Top = 92, Width = 400, Text = "Извлечено со стилями и таблицами из Microsoft Word" };
+            var lblDesc = new Label { Left = 16, Top = 70, Width = 410, Text = "Описание:" };
+            var txtDesc = new TextBox { Left = 16, Top = 92, Width = 410, Text = "Извлечено со структурой, стилями, колонтитулами и таблицами" };
 
-            var lblCat = new Label { Left = 16, Top = 126, Width = 400, Text = "Категория:" };
-            var cmbCat = new ComboBox { Left = 16, Top = 148, Width = 400, DropDownStyle = ComboBoxStyle.DropDownList };
+            var lblCat = new Label { Left = 16, Top = 126, Width = 410, Text = "Категория:" };
+            var cmbCat = new ComboBox { Left = 16, Top = 148, Width = 410, DropDownStyle = ComboBoxStyle.DropDownList };
             cmbCat.Items.Add("(Без категории)");
             foreach (var cat in categories)
             {
@@ -497,10 +498,26 @@ namespace WordVstoAddIn
             }
             cmbCat.SelectedIndex = categories.Count > 0 ? 1 : 0;
 
-            var btnOk = new Button { Text = "Сохранить", Left = 226, Top = 190, Width = 96, DialogResult = DialogResult.OK };
-            var btnCancel = new Button { Text = "Отмена", Left = 330, Top = 190, Width = 86, DialogResult = DialogResult.Cancel };
+            var chkFromFile = new CheckBox
+            {
+                Left = 16,
+                Top = 184,
+                Width = 410,
+                Text = "Импортировать из файла шаблона (.dotx / .docx) вместо активного документа"
+            };
 
-            form.Controls.AddRange(new Control[] { lblName, txtName, lblDesc, txtDesc, lblCat, cmbCat, btnOk, btnCancel });
+            var chkExportJson = new CheckBox
+            {
+                Left = 16,
+                Top = 210,
+                Width = 410,
+                Text = "Также сохранить сформированный JSON-шаблон в локальный файл (.json)"
+            };
+
+            var btnOk = new Button { Text = "Сохранить", Left = 236, Top = 250, Width = 96, DialogResult = DialogResult.OK };
+            var btnCancel = new Button { Text = "Отмена", Left = 340, Top = 250, Width = 86, DialogResult = DialogResult.Cancel };
+
+            form.Controls.AddRange(new Control[] { lblName, txtName, lblDesc, txtDesc, lblCat, cmbCat, chkFromFile, chkExportJson, btnOk, btnCancel });
             form.AcceptButton = btnOk;
             form.CancelButton = btnCancel;
 
@@ -515,7 +532,7 @@ namespace WordVstoAddIn
                 categoryId = categories[cmbCat.SelectedIndex - 1].Id;
             }
 
-            return (name, txtDesc.Text.Trim(), categoryId);
+            return (name, txtDesc.Text.Trim(), categoryId, chkFromFile.Checked, chkExportJson.Checked);
         }
     }
 }

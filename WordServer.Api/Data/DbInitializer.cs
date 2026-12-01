@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using WordClient.Core.Models;
+using WordClient.Core.Operations;
+using WordClient.Core.Services;
 using WordServer.Api.Data.Entities;
 using WordServer.Api.Services;
 
@@ -98,13 +101,19 @@ namespace WordServer.Api.Data
                 context.TemplateCategories.AddRange(
                     new TemplateCategoryEntity { Name = "Отчеты (Reports)", Description = "Корпоративные и квартальные отчеты", CreatedAt = DateTime.UtcNow },
                     new TemplateCategoryEntity { Name = "Договоры (Contracts)", Description = "Договоры подряда и соглашения", CreatedAt = DateTime.UtcNow },
-                    new TemplateCategoryEntity { Name = "Служебные записки (Memos)", Description = "Внутренний документооборот", CreatedAt = DateTime.UtcNow }
+                    new TemplateCategoryEntity { Name = "Служебные записки (Memos)", Description = "Внутренний документооборот", CreatedAt = DateTime.UtcNow },
+                    new TemplateCategoryEntity { Name = "Стандарты ГОСТ (GOST)", Description = "Типовые шаблоны нормативной документации по ГОСТ", CreatedAt = DateTime.UtcNow }
                 );
                 await context.SaveChangesAsync();
             }
 
             var reportsCategoryId = await context.TemplateCategories
                 .Where(c => c.Name.Contains("Reports"))
+                .Select(c => (int?)c.Id)
+                .FirstOrDefaultAsync();
+
+            var gostCategoryId = await context.TemplateCategories
+                .Where(c => c.Name.Contains("GOST"))
                 .Select(c => (int?)c.Id)
                 .FirstOrDefaultAsync();
 
@@ -158,6 +167,40 @@ namespace WordServer.Api.Data
                     MetadataJson = JsonSerializer.Serialize(templateMetadata, JsonOptions),
                     CreatedAt = DateTime.UtcNow
                 });
+            }
+
+            // Seed GOST reference template extracted from new_GOST_stend.dotx if available
+            if (!await context.Templates.AnyAsync(t => t.Id == "tpl-gost-stend"))
+            {
+                var gostPath = ResolveSeedTemplatePath("new_GOST_stend.dotx");
+                if (gostPath != null)
+                {
+                    try
+                    {
+                        var gostTemplate = OpenXmlTemplateExtractor.ExtractTemplateFromFile(
+                            gostPath,
+                            overrideId: "tpl-gost-stend",
+                            overrideName: "Типовой шаблон ГОСТ (new_GOST_stend)",
+                            description: "Типовой шаблон национального стандарта РФ (разделы, поля, колонтитулы, стили КНД, оглавление, Content Controls, таблицы и логотип).",
+                            categoryId: gostCategoryId ?? reportsCategoryId);
+
+                        context.Templates.Add(new TemplateEntity
+                        {
+                            Id = gostTemplate.Id,
+                            Name = gostTemplate.Name,
+                            Description = gostTemplate.Description,
+                            CategoryId = gostTemplate.CategoryId,
+                            DocumentStructureJson = JsonSerializer.Serialize(gostTemplate.Content, JsonOptions),
+                            SettingsJson = JsonSerializer.Serialize(gostTemplate.Settings, JsonOptions),
+                            MetadataJson = JsonSerializer.Serialize(gostTemplate.Metadata, JsonOptions),
+                            CreatedAt = DateTime.UtcNow
+                        });
+                    }
+                    catch
+                    {
+                        // Non-fatal if sample .dotx cannot be read in constrained environment
+                    }
+                }
             }
 
             // Seed default settings
@@ -265,7 +308,7 @@ namespace WordServer.Api.Data
                 context.ProcessingHistory.Add(new ProcessingHistoryEntity
                 {
                     DocumentId = "doc-001",
-                    Operation = "uppercase",
+                    Operation = TextOperations.DefaultOperationName,
                     InputLength = 120,
                     ResultLength = 120,
                     ClientIp = "127.0.0.1",
@@ -274,6 +317,18 @@ namespace WordServer.Api.Data
             }
 
             await context.SaveChangesAsync();
+        }
+
+        private static string? ResolveSeedTemplatePath(string fileName)
+        {
+            var candidates = new[]
+            {
+                Path.Combine(AppContext.BaseDirectory, "App_Data", "templates", fileName),
+                Path.Combine(Directory.GetCurrentDirectory(), "App_Data", "templates", fileName),
+                Path.Combine(Directory.GetCurrentDirectory(), "WordServer.Api", "App_Data", "templates", fileName)
+            };
+
+            return candidates.FirstOrDefault(File.Exists);
         }
 
         private static async Task EnsurePasswordHashColumnExistsAsync(AppDbContext context)

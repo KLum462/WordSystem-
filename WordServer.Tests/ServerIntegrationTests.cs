@@ -17,6 +17,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using WordClient.Core.Configuration;
 using WordClient.Core.Models;
+using WordClient.Core.Operations;
 using WordClient.Core.Services;
 using WordServer.Api.Data;
 using WordServer.Api.Middleware;
@@ -194,7 +195,7 @@ namespace WordServer.Tests
             var request = new HttpRequestMessage(HttpMethod.Post, "/api/text/process");
             request.Headers.Add("X-API-Key", ValidApiKey);
             request.Content = new StringContent(
-                JsonSerializer.Serialize(new TextProcessRequest { Text = "hello world", Operation = "uppercase" }),
+                JsonSerializer.Serialize(new TextProcessRequest { Text = "hello world", Operation = UppercaseOperation.OperationName }),
                 Encoding.UTF8,
                 "application/json");
 
@@ -213,7 +214,7 @@ namespace WordServer.Tests
             var request = new HttpRequestMessage(HttpMethod.Post, "/api/text/process");
             request.Headers.Add("X-API-Key", ValidApiKey);
             request.Content = new StringContent(
-                JsonSerializer.Serialize(new TextProcessRequest { Text = "Internship 2026", Operation = "reverse" }),
+                JsonSerializer.Serialize(new TextProcessRequest { Text = "Internship 2026", Operation = ReverseOperation.OperationName }),
                 Encoding.UTF8,
                 "application/json");
 
@@ -232,7 +233,7 @@ namespace WordServer.Tests
             var request = new HttpRequestMessage(HttpMethod.Post, "/api/text/process");
             request.Headers.Add("X-API-Key", ValidApiKey);
             request.Content = new StringContent(
-                JsonSerializer.Serialize(new TextProcessRequest { Text = "one two three four", Operation = "word_count" }),
+                JsonSerializer.Serialize(new TextProcessRequest { Text = "one two three four", Operation = WordCountOperation.OperationName }),
                 Encoding.UTF8,
                 "application/json");
 
@@ -269,7 +270,7 @@ namespace WordServer.Tests
                 {
                     Id = "doc-001",
                     Text = "Paragraph 1\r\nParagraph 2\r\nParagraph 3",
-                    Operation = "uppercase"
+                    Operation = UppercaseOperation.OperationName
                 }),
                 Encoding.UTF8,
                 "application/json");
@@ -437,9 +438,9 @@ namespace WordServer.Tests
         }
 
         [Theory]
-        [InlineData("lowercase", "HELLO WORLD", "hello world")]
-        [InlineData("trim", "   padded text   ", "padded text")]
-        [InlineData("capitalize", "capitalized", "Capitalized")]
+        [InlineData(LowercaseOperation.OperationName, "HELLO WORLD", "hello world")]
+        [InlineData(TrimOperation.OperationName, "   padded text   ", "padded text")]
+        [InlineData(CapitalizeOperation.OperationName, "capitalized", "Capitalized")]
         public async Task ProcessText_Operations_ReturnExpectedOutput(string operation, string input, string expected)
         {
             var request = new HttpRequestMessage(HttpMethod.Post, "/api/text/process");
@@ -522,7 +523,7 @@ namespace WordServer.Tests
             var request = new HttpRequestMessage(HttpMethod.Post, "/api/text/process");
             request.Headers.Add("X-API-Key", ValidApiKey);
             request.Content = new StringContent(
-                JsonSerializer.Serialize(new TextProcessRequest { Text = null!, Operation = "uppercase" }),
+                JsonSerializer.Serialize(new TextProcessRequest { Text = null!, Operation = UppercaseOperation.OperationName }),
                 Encoding.UTF8,
                 "application/json");
 
@@ -707,7 +708,7 @@ namespace WordServer.Tests
             {
                 DocumentId = markerDocId,
                 Text = "  Hello   world  ,  test! ",
-                Operation = "normalize"
+                Operation = NormalizeOperation.OperationName
             }), Encoding.UTF8, "application/json");
 
             var textResp = await _client.SendAsync(textReq);
@@ -724,7 +725,7 @@ namespace WordServer.Tests
 
             var history = JsonSerializer.Deserialize<List<ProcessingHistoryDto>>(await histResp.Content.ReadAsStringAsync(), JsonOptions);
             Assert.NotNull(history);
-            Assert.Contains(history, h => h.DocumentId == markerDocId && h.Operation == "normalize");
+            Assert.Contains(history, h => h.DocumentId == markerDocId && h.Operation == NormalizeOperation.OperationName);
         }
 
         [Fact]
@@ -736,7 +737,7 @@ namespace WordServer.Tests
             anonReq.Content = new StringContent(JsonSerializer.Serialize(new TextProcessRequest
             {
                 Text = "Contact ivan@example.com or +7 (999) 123-45-67, INN: 7701234567, card 4276 1234 5678 9012.",
-                Operation = "anonymize"
+                Operation = AnonymizeOperation.OperationName
             }), Encoding.UTF8, "application/json");
             var anonResp = await _client.SendAsync(anonReq);
             Assert.Equal(HttpStatusCode.OK, anonResp.StatusCode);
@@ -752,7 +753,7 @@ namespace WordServer.Tests
             extReq.Content = new StringContent(JsonSerializer.Serialize(new TextProcessRequest
             {
                 Text = "Invoice dated 15.10.2026 for 125 000 руб. sent to billing@acme.org see https://acme.org/inv",
-                Operation = "extract_entities"
+                Operation = ExtractEntitiesOperation.OperationName
             }), Encoding.UTF8, "application/json");
             var extResp = await _client.SendAsync(extReq);
             Assert.Equal(HttpStatusCode.OK, extResp.StatusCode);
@@ -769,7 +770,7 @@ namespace WordServer.Tests
             {
                 Id = "doc-summary-test",
                 Text = "Enterprise document automation reduces manual errors. Teams generate contracts from structured server templates. Server templates enforce consistent typography and tables. Automated checks detect formatting issues and personal data leaks.",
-                Operation = "summarize"
+                Operation = SummarizeOperation.OperationName
             }), Encoding.UTF8, "application/json");
             var sumResp = await _client.SendAsync(sumReq);
             Assert.Equal(HttpStatusCode.OK, sumResp.StatusCode);
@@ -781,7 +782,7 @@ namespace WordServer.Tests
             statsReq.Content = new StringContent(JsonSerializer.Serialize(new TextProcessRequest
             {
                 Text = "Server automation improves document quality. Automation speeds up reporting.",
-                Operation = "stats"
+                Operation = StatsOperation.OperationName
             }), Encoding.UTF8, "application/json");
             var statsResp = await _client.SendAsync(statsReq);
             Assert.Equal(HttpStatusCode.OK, statsResp.StatusCode);
@@ -960,7 +961,7 @@ namespace WordServer.Tests
             var procReq = new HttpRequestMessage(HttpMethod.Post, "/api/documents/process");
             procReq.Headers.Add("X-API-Key", ValidApiKey);
             procReq.Content = new StringContent(
-                JsonSerializer.Serialize(new DocumentProcessRequest { Id = "big-doc", Text = bigText, Operation = "uppercase" }),
+                JsonSerializer.Serialize(new DocumentProcessRequest { Id = "big-doc", Text = bigText, Operation = UppercaseOperation.OperationName }),
                 Encoding.UTF8,
                 "application/json");
 
@@ -1101,7 +1102,7 @@ namespace WordServer.Tests
 
                 using var api = new ApiClient(cfg, _factory.CreateClient());
                 await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                    api.ProcessDocumentAsync("doc-big", new string('X', 2048), "uppercase"));
+                    api.ProcessDocumentAsync("doc-big", new string('X', 2048), UppercaseOperation.OperationName));
             }
             finally
             {
@@ -1177,6 +1178,159 @@ namespace WordServer.Tests
             Assert.Equal(HttpStatusCode.OK, newLoginResp.StatusCode);
             var ivanAuth = JsonSerializer.Deserialize<AuthValidateResponse>(await newLoginResp.Content.ReadAsStringAsync(), JsonOptions);
             Assert.Equal("internship-key-demo", ivanAuth!.ApiKey);
+        }
+
+        [Fact]
+        public void OpenXmlTemplateExtractor_ParsesRealGostDotx_PreservesFullStructure()
+        {
+            var dotxPath = Path.Combine(AppContext.BaseDirectory, "App_Data", "templates", "new_GOST_stend.dotx");
+            Assert.True(File.Exists(dotxPath), $"Expected sample GOST template at '{dotxPath}'");
+
+            var doc = OpenXmlTemplateExtractor.ExtractDocumentFromFile(dotxPath);
+
+            Assert.Equal("Шаблон КНД 'new_GOST_stend'.", doc.Title);
+            Assert.Equal("new_GOST_stend.dotx", doc.Metadata.TemplateSource);
+            Assert.True(doc.Content.SuppressAutoTitle);
+            Assert.NotNull(doc.Content.Blocks);
+            Assert.True(doc.Content.Blocks!.Count > 30);
+
+            // 1. First block is Table1 (title header with ColSpan=3, embedded logo, ContentControl 'НД')
+            Assert.Equal("table", doc.Content.Blocks[0].Type);
+            var table1 = doc.Content.Blocks[0].Table!;
+            Assert.NotNull(table1.StructuredRows);
+            Assert.Equal(2, table1.StructuredRows!.Count);
+            Assert.Equal(3, table1.StructuredRows[0].Cells[0].ColSpan);
+            Assert.Equal(2, table1.StructuredRows[0].Cells[0].Paragraphs.Count);
+            Assert.Contains("Акционерное общество", table1.StructuredRows[0].Cells[0].Paragraphs[0].Text);
+            Assert.Contains("Кодекс", table1.StructuredRows[0].Cells[0].Paragraphs[1].Text);
+
+            // Embedded logo image in Row 2, Col 1
+            var logoImg = table1.StructuredRows[1].Cells[0].Paragraphs
+                .SelectMany(p => p.Runs ?? new List<TextRunDto>())
+                .Select(r => r.Image)
+                .FirstOrDefault(i => i != null);
+            Assert.NotNull(logoImg);
+            Assert.False(string.IsNullOrWhiteSpace(logoImg!.Base64Data));
+            Assert.True(logoImg.WidthPt > 50);
+
+            // Content control in Row 2, Col 3
+            Assert.Equal("НД", table1.StructuredRows[1].Cells[2].ContentControl?.Tag);
+
+            // 2. Title page Content Controls
+            Assert.Contains(doc.Content.Blocks, b => b.Paragraph?.ContentControl?.Alias == "групповой заголовок");
+            Assert.Contains(doc.Content.Blocks, b => b.Paragraph?.ContentControl?.Alias == "заголовок НД");
+            Assert.Contains(doc.Content.Blocks, b => b.Paragraph?.ContentControl?.Alias == "подзаголовок");
+
+            // 3. PageSetup & SectionBreak with GOST margins
+            Assert.NotNull(doc.Settings.PageSetup);
+            Assert.True(doc.Settings.PageSetup!.DifferentFirstPage);
+            Assert.Equal("upperRoman", doc.Settings.PageSetup.PageNumberFormat);
+            Assert.InRange(doc.Settings.PageSetup.WidthPt!.Value, 590, 600);
+
+            var sectionBreak = doc.Content.Blocks.FirstOrDefault(b => b.Type == "sectionBreak")?.SectionBreak;
+            Assert.NotNull(sectionBreak);
+            Assert.NotNull(sectionBreak!.PageSetup);
+            Assert.InRange(sectionBreak.PageSetup!.MarginLeftPt!.Value, 68, 73); // ~25mm = 70.9pt
+            Assert.InRange(sectionBreak.PageSetup.MarginRightPt!.Value, 40, 45); // ~15mm = 42.55pt
+
+            // 4. Headers & Footers
+            Assert.NotNull(doc.Settings.HeadersFooters);
+            Assert.NotNull(doc.Settings.HeadersFooters!.Header);
+            Assert.Contains(doc.Settings.HeadersFooters.Header!.Blocks, b => b.Type == "table");
+            Assert.True(doc.Settings.HeadersFooters.Footer?.ShowPageNumber);
+            Assert.NotNull(doc.Settings.HeadersFooters.FirstPageFooter);
+            Assert.Contains(doc.Settings.HeadersFooters.FirstPageFooter!.Blocks,
+                b => b.Paragraph?.Text.Contains("Санкт-Петербург") == true);
+
+            // 5. TOC, explicit PageBreak, Table 2 with thick-thin border & 4 ContentControls
+            var tocBlock = doc.Content.Blocks.FirstOrDefault(b => b.Type == "toc")?.Toc;
+            Assert.NotNull(tocBlock);
+            Assert.Equal(1, tocBlock!.UpperHeadingLevel);
+            Assert.Equal(3, tocBlock.LowerHeadingLevel);
+
+            Assert.Contains(doc.Content.Blocks, b => b.Type == "pageBreak");
+            Assert.True(doc.Content.Tables.Count >= 2);
+            var table2 = doc.Content.Tables[1];
+            Assert.Equal("thinThickSmallGap", table2.Borders?.Top?.Style);
+            Assert.Equal(4, table2.StructuredRows!.Count);
+            Assert.Equal("наименование на английском", table2.StructuredRows[3].Cells[0].ContentControl?.Alias);
+
+            // 6. Custom GOST styles & structure config (word/udata/data.json)
+            Assert.NotNull(doc.Settings.Styles);
+            var h1Style = doc.Settings.Styles!.FirstOrDefault(s => s.Name == "К Заголовок 1");
+            Assert.NotNull(h1Style);
+            Assert.Equal(1, h1Style!.OutlineLevel);
+            Assert.True(h1Style.Bold);
+            Assert.Equal("decimal", h1Style.ListNumbering?.NumberFormat);
+
+            var bodyStyle = doc.Settings.Styles!.FirstOrDefault(s => s.Name == "К Основной текст");
+            Assert.NotNull(bodyStyle);
+            Assert.Equal("Justify", bodyStyle!.Alignment);
+            Assert.Equal(1.5, bodyStyle.LineSpacingMultiple);
+
+            Assert.NotNull(doc.Settings.StructureConfig);
+            Assert.Equal(5, doc.Settings.StructureConfig!.Partitions.Count);
+            Assert.Contains(doc.Settings.StructureConfig.Partitions, p => p.Name == "Предисловие" && p.IsRequired);
+        }
+
+        [Fact]
+        public async Task SeededGostTemplate_AndImportEndpoint_WorkEndToEnd()
+        {
+            // 1. Seeded tpl-gost-stend should be served with full rich structure
+            var getSeededReq = new HttpRequestMessage(HttpMethod.Get, "/api/templates/tpl-gost-stend");
+            getSeededReq.Headers.Add("X-API-Key", ValidApiKey);
+            var getSeededResp = await _client.SendAsync(getSeededReq);
+            Assert.Equal(HttpStatusCode.OK, getSeededResp.StatusCode);
+
+            var seeded = JsonSerializer.Deserialize<TemplateDto>(await getSeededResp.Content.ReadAsStringAsync(), JsonOptions);
+            Assert.NotNull(seeded);
+            Assert.True(seeded!.Content.SuppressAutoTitle);
+            Assert.NotNull(seeded.Content.Blocks);
+            Assert.NotEmpty(seeded.Content.Blocks!);
+            Assert.NotNull(seeded.Settings.PageSetup);
+            Assert.NotNull(seeded.Settings.HeadersFooters);
+            Assert.NotNull(seeded.Settings.Styles);
+
+            // 2. Upload .dotx via POST /api/templates/import using ApiClient
+            var dotxPath = Path.Combine(AppContext.BaseDirectory, "App_Data", "templates", "new_GOST_stend.dotx");
+            using var api = new ApiClient(new ClientConfig
+            {
+                ServerUrl = _client.BaseAddress!.ToString(),
+                ApiKey = ValidApiKey,
+                TimeoutSeconds = 30,
+                MaxRetries = 1
+            }, _factory.CreateClient());
+
+            var imported = await api.ImportTemplateFileAsync(dotxPath, name: "Импортированный ГОСТ");
+            Assert.Equal("Импортированный ГОСТ", imported.Name);
+            Assert.NotNull(imported.Content.Blocks);
+            Assert.True(imported.Content.Tables.Count >= 2);
+            Assert.NotNull(imported.Settings.StructureConfig);
+
+            // 3. Invalid extension rejected with 400
+            using var badMultipart = new MultipartFormDataContent();
+            badMultipart.Add(new ByteArrayContent(Encoding.UTF8.GetBytes("not a template")), "file", "bad.txt");
+            var badReq = new HttpRequestMessage(HttpMethod.Post, "/api/templates/import") { Content = badMultipart };
+            badReq.Headers.Add("X-API-Key", ValidApiKey);
+            Assert.Equal(HttpStatusCode.BadRequest, (await _client.SendAsync(badReq)).StatusCode);
+        }
+
+        [Fact]
+        public void TextOperations_SingleSourceOfTruth_AllOperationsUniqueAndResolvable()
+        {
+            var names = TextOperations.OperationsNames().ToList();
+            Assert.Equal(12, names.Count);
+            Assert.Equal(names.Count, names.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+
+            foreach (var name in names)
+            {
+                Assert.True(TextOperations.TryGetOperation(name.ToUpperInvariant(), out var op, out var error));
+                Assert.Equal(string.Empty, error);
+                Assert.Equal(name, op.Name());
+            }
+
+            Assert.False(TextOperations.TryGetOperation("unknown_op", out _, out var errMsg));
+            Assert.Contains("Supported operations", errMsg);
         }
     }
 }

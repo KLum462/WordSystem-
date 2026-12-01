@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using WordClient.Core.Configuration;
@@ -72,7 +75,7 @@ namespace WordClient.TestApp
             _txtDocId = new TextBox { Text = "doc-001", Dock = DockStyle.Fill };
 
             _cmbOperation = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
-            _cmbOperation.Items.AddRange(TextOperations.OperationsNames().ToArray());
+            _cmbOperation.Items.AddRange(TextOperations.OperationsNames().Cast<object>().ToArray());
             _cmbOperation.SelectedIndex = 0;
 
             configLayout.Controls.Add(new Label { Text = "Адрес сервера:", Anchor = AnchorStyles.Left }, 0, 0);
@@ -117,6 +120,7 @@ namespace WordClient.TestApp
             var btnOpenDocx = CreateButton("Открыть .docx", OnOpenDocxClick, Color.WhiteSmoke);
             var btnSaveDocx = CreateButton("Сохранить .docx", OnSaveDocxClick, Color.WhiteSmoke);
             var btnUploadDocx = CreateButton("Загрузить .docx", OnUploadDocxClick, Color.Moccasin);
+            var btnImportTemplate = CreateButton("Импорт .dotx → JSON", OnImportTemplateFileClick, Color.PeachPuff);
             var btnLoadTemplate = CreateButton("Загрузить шаблон", OnLoadTemplateClick, Color.LightCyan);
             var btnFindReplace = CreateButton("Найти и заменить", OnFindReplaceClick, Color.WhiteSmoke);
 
@@ -135,6 +139,7 @@ namespace WordClient.TestApp
             flowActions.Controls.Add(btnOpenDocx);
             flowActions.Controls.Add(btnSaveDocx);
             flowActions.Controls.Add(btnUploadDocx);
+            flowActions.Controls.Add(btnImportTemplate);
             flowActions.Controls.Add(btnLoadTemplate);
             flowActions.Controls.Add(btnFindReplace);
             flowActions.Controls.Add(new Label { Text = "Куда вставить:", AutoSize = true, Margin = new Padding(10, 8, 4, 0) });
@@ -354,7 +359,7 @@ namespace WordClient.TestApp
                     return;
                 }
 
-                string op = _cmbOperation.SelectedItem?.ToString() ?? "uppercase";
+                string op = _cmbOperation.SelectedItem?.ToString() ?? TextOperations.DefaultOperationName;
                 using var api = new ApiClient(GetCurrentConfig());
                 string result = await api.ProcessSelectedTextAsync(selectedText, op, _txtDocId.Text.Trim());
 
@@ -383,7 +388,7 @@ namespace WordClient.TestApp
                     return;
                 }
 
-                string op = _cmbOperation.SelectedItem?.ToString() ?? "uppercase";
+                string op = _cmbOperation.SelectedItem?.ToString() ?? TextOperations.DefaultOperationName;
                 using var api = new ApiClient(GetCurrentConfig());
                 var resp = await api.ProcessDocumentAsync(_txtDocId.Text.Trim(), docText, op);
 
@@ -484,8 +489,11 @@ namespace WordClient.TestApp
 
                 var saved = await api.SaveTemplateAsync(tpl);
 
+                int blocksCount = saved.Content.Blocks?.Count ?? 0;
+                int stylesCount = saved.Settings.Styles?.Count ?? 0;
                 MessageBox.Show(
-                    $"Шаблон «{saved.Name}» (ID: {saved.Id}) успешно сохранён!\r\nАбзацев: {saved.Content.Paragraphs.Count}, таблиц: {saved.Content.Tables.Count}.",
+                    $"Шаблон «{saved.Name}» (ID: {saved.Id}) успешно сохранён!\r\n" +
+                    $"Блоков: {blocksCount}, абзацев: {saved.Content.Paragraphs.Count}, таблиц: {saved.Content.Tables.Count}, стилей: {stylesCount}.",
                     "Готово",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
@@ -494,6 +502,59 @@ namespace WordClient.TestApp
             {
                 ClientLogger.LogError("Save template error", ex);
                 MessageBox.Show($"Ошибка сохранения шаблона: {ex.Message}", "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private async void OnImportTemplateFileClick(object? sender, EventArgs e)
+        {
+            try
+            {
+                using var openDlg = new OpenFileDialog
+                {
+                    Title = "Выберите файл шаблона Word (.dotx / .docx) для конвертации в JSON-шаблон",
+                    Filter = "Шаблоны и документы Word (*.dotx;*.docx)|*.dotx;*.docx|Все файлы (*.*)|*.*",
+                    CheckFileExists = true
+                };
+                if (openDlg.ShowDialog() != DialogResult.OK) return;
+
+                using var api = new ApiClient(GetCurrentConfig());
+                var saved = await api.ImportTemplateFileAsync(openDlg.FileName);
+
+                int blocksCount = saved.Content.Blocks?.Count ?? 0;
+                int stylesCount = saved.Settings.Styles?.Count ?? 0;
+                var askExport = MessageBox.Show(
+                    $"Файл «{System.IO.Path.GetFileName(openDlg.FileName)}» преобразован в JSON-шаблон «{saved.Name}» (ID: {saved.Id})!\r\n" +
+                    $"Блоков: {blocksCount}, абзацев: {saved.Content.Paragraphs.Count}, таблиц: {saved.Content.Tables.Count}, стилей: {stylesCount}.\r\n\r\n" +
+                    "Сохранить сформированный JSON-шаблон на диск для просмотра?",
+                    "Шаблон импортирован",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Information);
+
+                if (askExport == DialogResult.Yes)
+                {
+                    using var saveDlg = new SaveFileDialog
+                    {
+                        Title = "Сохранить JSON-шаблон",
+                        Filter = "JSON файлы (*.json)|*.json",
+                        DefaultExt = "json",
+                        FileName = $"{saved.Id}.json"
+                    };
+                    if (saveDlg.ShowDialog() == DialogResult.OK)
+                    {
+                        var json = JsonSerializer.Serialize(saved, new JsonSerializerOptions
+                        {
+                            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                            WriteIndented = true,
+                            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+                        });
+                        System.IO.File.WriteAllText(saveDlg.FileName, json, Encoding.UTF8);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                ClientLogger.LogError("Import template file error", ex);
+                MessageBox.Show($"Ошибка импорта шаблона: {ex.Message}", "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 

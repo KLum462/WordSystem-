@@ -27,4 +27,10 @@
     <ProjectReference Include="..\WordClient.Core\WordClient.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Include="App_Data\templates\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
 </Project>

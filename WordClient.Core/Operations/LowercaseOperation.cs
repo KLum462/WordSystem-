@@ -2,7 +2,9 @@
 {
     public sealed class LowercaseOperation : IOperation
     {
-        public string Name() => "lowercase";
+        public const string OperationName = "lowercase";
+
+        public string Name() => OperationName;
 
         public string Process(string text) => text.ToLowerInvariant();
     }

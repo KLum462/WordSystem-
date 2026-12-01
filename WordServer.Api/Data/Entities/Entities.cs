@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using WordClient.Core.Operations;
 
 namespace WordServer.Api.Data.Entities
 {
@@ -202,7 +203,7 @@ namespace WordServer.Api.Data.Entities
         public string DocumentId { get; set; } = string.Empty;
 
         [MaxLength(50)]
-        public string Operation { get; set; } = "uppercase";
+        public string Operation { get; set; } = TextOperations.DefaultOperationName;
 
         public int InputLength { get; set; }
 
