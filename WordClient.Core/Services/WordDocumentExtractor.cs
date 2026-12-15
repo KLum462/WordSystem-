@@ -19,7 +19,7 @@ namespace WordClient.Core.Services
         {
             if (doc == null) throw new ArgumentNullException(nameof(doc));
 
-            // Fast, lossless path when the active document is already saved on disk (.docx / .dotx)
+            // 1. Fast, lossless path when the active document is already saved on disk (.docx / .dotx)
             try
             {
                 string? fullName = doc.FullName;
@@ -35,9 +35,30 @@ namespace WordClient.Core.Services
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Fall back to direct Word COM extraction
+                ClientLogger.LogInfo($"Saved-file OpenXML extraction fallback: {ex.Message}");
+            }
+
+            // 2. Lossless in-memory path via Word.Document.WordOpenXML (Flat OPC XML):
+            // preserves embedded images (base64), headers/footers, PAGE fields, styles, and tables
+            // even when the document has unsaved edits or is exclusively locked by Word.
+            try
+            {
+                string? flatOpcXml = doc.WordOpenXML;
+                if (!string.IsNullOrWhiteSpace(flatOpcXml))
+                {
+                    ClientLogger.LogInfo($"Extracting template structure via live WordOpenXML (Flat OPC) from '{doc.Name}'.");
+                    return OpenXmlTemplateExtractor.ExtractDocumentFromFlatOpcXml(
+                        flatOpcXml!,
+                        sourceFileName: doc.Name,
+                        overrideId: overrideId,
+                        overrideTitle: overrideTitle);
+                }
+            }
+            catch (Exception ex)
+            {
+                ClientLogger.LogInfo($"WordOpenXML extraction fallback to COM Interop: {ex.Message}");
             }
 
             return ExtractViaComInterop(doc, overrideId, overrideTitle);
@@ -584,23 +605,61 @@ namespace WordClient.Core.Services
             Word.HeadersFooters? coll = null;
             Word.HeaderFooter? hf = null;
             Word.Range? range = null;
+            Word.Fields? fields = null;
             try
             {
                 coll = isHeader ? section.Headers : section.Footers;
                 hf = coll[index];
                 if (!hf.Exists) return null;
                 range = hf.Range;
+
+                bool showPageNumber = false;
+                string? pageNumAlign = null;
+                try
+                {
+                    fields = range.Fields;
+                    for (int f = 1; f <= fields.Count; f++)
+                    {
+                        Word.Field? field = null;
+                        try
+                        {
+                            field = fields[f];
+                            if (field.Type == Word.WdFieldType.wdFieldPage)
+                            {
+                                showPageNumber = true;
+                                pageNumAlign = MapComAlignment(range.ParagraphFormat.Alignment) ?? "Center";
+                                break;
+                            }
+                        }
+                        finally
+                        {
+                            WordDocumentService.ReleaseComObject(field);
+                        }
+                    }
+                }
+                catch { }
+
                 string txt = (range.Text ?? string.Empty).TrimEnd('\r', '\n', '\a');
-                if (string.IsNullOrWhiteSpace(txt)) return null;
+                if (string.IsNullOrWhiteSpace(txt) && !showPageNumber) return null;
 
                 var lines = txt.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries);
                 var blocks = lines.Select(line => new DocumentBlockDto
                 {
                     Type = "paragraph",
-                    Paragraph = new ParagraphDto { Style = "Normal", Text = line }
+                    Paragraph = new ParagraphDto
+                    {
+                        Style = "Normal",
+                        Text = line,
+                        Alignment = MapComAlignment(range.ParagraphFormat.Alignment)
+                    }
                 }).ToList();
 
-                return new HeaderFooterContentDto { Blocks = blocks };
+                return new HeaderFooterContentDto
+                {
+                    Blocks = blocks,
+                    ShowPageNumber = showPageNumber ? true : null,
+                    PageNumberAlignment = pageNumAlign
+                };
             }
             catch
             {
@@ -608,6 +667,7 @@ namespace WordClient.Core.Services
             }
             finally
             {
+                WordDocumentService.ReleaseComObject(fields);
                 WordDocumentService.ReleaseComObject(range);
                 WordDocumentService.ReleaseComObject(hf);
                 WordDocumentService.ReleaseComObject(coll);

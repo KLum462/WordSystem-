@@ -63,7 +63,7 @@ namespace WordServer.Api.Controllers
 
             if (await _db.Users.AnyAsync(u => u.ApiKey == apiKey))
             {
-                return Conflict(new ErrorResponse { Error = "Specified API key is already assigned to another user." });
+                return Conflict(new ErrorResponse { Error = "Specified  is already assigned to another user." });
             }
 
             var user = new UserEntity

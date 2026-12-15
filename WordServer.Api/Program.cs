@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http.Features;
@@ -79,8 +80,11 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     }
 });
 
-// Register domain services
+// Register domain & application services
 builder.Services.AddSingleton<TextProcessingService>();
+builder.Services.AddSingleton<JsonFileStorageService>();
+builder.Services.AddScoped<ITemplateService, TemplateService>();
+builder.Services.AddScoped<IDocumentService, DocumentService>();
 
 // Configure Controllers
 builder.Services.AddControllers()
@@ -88,6 +92,7 @@ builder.Services.AddControllers()
     {
         options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
         options.JsonSerializerOptions.PropertyNameCaseInsensitive = true;
+        options.JsonSerializerOptions.Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping;
     });
 
 // Configure Swagger with API Key authentication
@@ -128,12 +133,16 @@ builder.Services.AddSwaggerGen(c =>
 
 var app = builder.Build();
 
-// Ensure App_Data/uploads directory exists
+// Ensure App_Data storage directories exist
 var uploadsRelPath = builder.Configuration.GetValue<string>("Storage:UploadsPath") ?? Path.Combine("App_Data", "uploads");
 var uploadsFullPath = Path.IsPathRooted(uploadsRelPath)
     ? uploadsRelPath
     : Path.Combine(app.Environment.ContentRootPath, uploadsRelPath);
 Directory.CreateDirectory(uploadsFullPath);
+
+var jsonStorageStartup = app.Services.GetRequiredService<JsonFileStorageService>();
+jsonStorageStartup.GetTemplatesDirectory();
+jsonStorageStartup.GetDocumentsDirectory();
 
 // Enable Swagger in Development and Production
 app.UseSwagger();
@@ -161,6 +170,10 @@ if (builder.Configuration.GetValue<bool>("Security:EnableHttpsRedirection", fals
     app.UseHttpsRedirection();
 }
 
+// Serve static Web Document Card UI from wwwroot before API key auth
+app.UseDefaultFiles();
+app.UseStaticFiles();
+
 app.UseRouting();
 
 // API Key Authentication middleware
@@ -175,8 +188,9 @@ using (var scope = app.Services.CreateScope())
     try
     {
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var jsonStorage = scope.ServiceProvider.GetRequiredService<JsonFileStorageService>();
         logger.LogInformation("Initializing database ({Provider})...", db.Database.ProviderName);
-        await DbInitializer.InitializeAsync(db);
+        await DbInitializer.InitializeAsync(db, jsonStorage);
         logger.LogInformation("Database initialized and verified successfully.");
     }
     catch (Exception ex)

@@ -1,0 +1,2472 @@
+{
+  "id": "tpl-gost-stend",
+  "name": "Типовой шаблон ГОСТ (new_GOST_stend)",
+  "description": "Типовой шаблон национального стандарта РФ (разделы, поля, колонтитулы, стили КНД, оглавление, Content Controls, таблицы и логотип).",
+  "categoryId": 1,
+  "content": {
+    "suppressAutoTitle": true,
+    "blocks": [
+      {
+        "type": "table",
+        "table": {
+          "name": "Table1",
+          "rows": [
+            [
+              "Акционерное общество\n«Кодекс»"
+            ],
+            [
+              "",
+              "НАЦИОНАЛЬНЫЙ СТАНДАРТ РОССИЙСКОЙ ФЕДЕРАЦИИ",
+              "[Обозначение НД]"
+            ]
+          ],
+          "styleName": "Table Grid",
+          "alignment": "Center",
+          "widthPt": 489.05,
+          "columnWidthsPt": [
+            134.7,
+            205.5,
+            148.85
+          ],
+          "borders": {
+            "top": {
+              "style": "none"
+            },
+            "bottom": {
+              "style": "none"
+            },
+            "left": {
+              "style": "none"
+            },
+            "right": {
+              "style": "none"
+            },
+            "insideH": {
+              "style": "none"
+            },
+            "insideV": {
+              "style": "none"
+            }
+          },
+          "hasHeaderRow": false,
+          "structuredRows": [
+            {
+              "heightPt": 56.75,
+              "alignment": "Center",
+              "cells": [
+                {
+                  "colSpan": 3,
+                  "rowSpan": 1,
+                  "widthPt": 489.05,
+                  "verticalAlignment": "Center",
+                  "borders": {
+                    "top": {
+                      "style": "single",
+                      "sizePt": 1.5
+                    },
+                    "bottom": {
+                      "style": "single",
+                      "sizePt": 1.5
+                    }
+                  },
+                  "paragraphs": [
+                    {
+                      "style": "Normal",
+                      "text": "Акционерное общество",
+                      "alignment": "Center",
+                      "spaceAfterPt": 0,
+                      "lineSpacingMultiple": 1.5,
+                      "runs": [
+                        {
+                          "text": "Акционерное общество",
+                          "fontSize": 12,
+                          "bold": true,
+                          "allCaps": true
+                        }
+                      ]
+                    },
+                    {
+                      "style": "Normal",
+                      "text": "«Кодекс»",
+                      "alignment": "Center",
+                      "spaceAfterPt": 0,
+                      "lineSpacingMultiple": 1.5,
+                      "runs": [
+                        {
+                          "text": "«Кодекс»",
+                          "fontSize": 12,
+                          "bold": true,
+                          "allCaps": true
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "heightPt": 103.45,
+              "alignment": "Center",
+              "cells": [
+                {
+                  "colSpan": 1,
+                  "rowSpan": 1,
+                  "widthPt": 134.7,
+                  "borders": {
+                    "top": {
+                      "style": "single",
+                      "sizePt": 1.5
+                    },
+                    "bottom": {
+                      "style": "single",
+                      "sizePt": 1.5
+                    }
+                  },
+                  "paragraphs": [
+                    {
+                      "style": "Normal",
+                      "text": "",
+                      "spaceAfterPt": 0,
+                      "lineSpacingMultiple": 1,
+                      "runs": [
+                        {
+                          "text": "",
+                          "image": {
+                            "name": "131e2122 IEC 62841-3-14-2019-2.jpg",
+                            "contentType": "image/jpeg",
+                            "base64Data": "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",
+                            "widthPt": 122.65,
+                            "heightPt": 69
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "colSpan": 1,
+                  "rowSpan": 1,
+                  "widthPt": 205.5,
+                  "verticalAlignment": "Center",
+                  "borders": {
+                    "top": {
+                      "style": "single",
+                      "sizePt": 1.5
+                    },
+                    "bottom": {
+                      "style": "single",
+                      "sizePt": 1.5
+                    }
+                  },
+                  "paragraphs": [
+                    {
+                      "style": "Normal",
+                      "text": "НАЦИОНАЛЬНЫЙ СТАНДАРТ РОССИЙСКОЙ ФЕДЕРАЦИИ",
+                      "alignment": "Center",
+                      "spaceAfterPt": 0,
+                      "lineSpacingMultiple": 1,
+                      "runs": [
+                        {
+                          "text": "НАЦИОНАЛЬНЫЙ СТАНДАРТ РОССИЙСКОЙ ФЕДЕРАЦИИ",
+                          "bold": true,
+                          "allCaps": true,
+                          "letterSpacingPt": 3
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "colSpan": 1,
+                  "rowSpan": 1,
+                  "widthPt": 148.85,
+                  "verticalAlignment": "Center",
+                  "borders": {
+                    "top": {
+                      "style": "single",
+                      "sizePt": 1.5
+                    },
+                    "bottom": {
+                      "style": "single",
+                      "sizePt": 1.5
+                    }
+                  },
+                  "contentControl": {
+                    "tag": "НД",
+                    "placeholderText": "[Обозначение НД]",
+                    "isTemporary": true
+                  },
+                  "paragraphs": [
+                    {
+                      "style": "Normal",
+                      "text": "[Обозначение НД]",
+                      "alignment": "Center",
+                      "spaceAfterPt": 0,
+                      "lineSpacingMultiple": 1,
+                      "contentControl": {
+                        "tag": "НД",
+                        "placeholderText": "[Обозначение НД]",
+                        "isTemporary": true
+                      },
+                      "runs": [
+                        {
+                          "text": "[Обозначение НД]",
+                          "bold": true
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "Normal",
+          "text": "",
+          "alignment": "Center",
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "Normal",
+          "text": "",
+          "alignment": "Center",
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "Normal",
+          "text": "[Введите групповой заголовок]",
+          "alignment": "Center",
+          "spaceBeforePt": 18,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1,
+          "contentControl": {
+            "alias": "групповой заголовок",
+            "tag": "груп заголовок",
+            "placeholderText": "[Введите групповой заголовок]",
+            "isTemporary": true
+          },
+          "runs": [
+            {
+              "text": "[Введите групповой заголовок]",
+              "fontSize": 18,
+              "bold": true
+            }
+          ]
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "Normal",
+          "text": "[Введите заголовок НД]",
+          "alignment": "Center",
+          "spaceBeforePt": 18,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1,
+          "contentControl": {
+            "alias": "заголовок НД",
+            "tag": "заголовок НД",
+            "placeholderText": "[Введите заголовок НД]",
+            "isTemporary": true
+          },
+          "runs": [
+            {
+              "text": "[Введите заголовок НД]",
+              "fontSize": 18,
+              "bold": true,
+              "allCaps": true
+            }
+          ]
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "Normal",
+          "text": "[Введите подзаголовок]",
+          "alignment": "Center",
+          "spaceBeforePt": 18,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1,
+          "contentControl": {
+            "alias": "подзаголовок",
+            "tag": "подзаголовок",
+            "placeholderText": "[Введите подзаголовок]",
+            "isTemporary": true
+          },
+          "runs": [
+            {
+              "text": "[Введите подзаголовок]",
+              "fontSize": 18,
+              "bold": true
+            }
+          ]
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "Normal",
+          "text": "",
+          "spaceBeforePt": 36,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "Normal",
+          "text": "",
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "Normal",
+          "text": "Издание официальное",
+          "alignment": "Center",
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1,
+          "runs": [
+            {
+              "text": "Издание официальное",
+              "bold": true
+            }
+          ]
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "Normal",
+          "text": "",
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "sectionBreak",
+        "sectionBreak": {
+          "breakType": "NextPage",
+          "pageSetup": {
+            "widthPt": 595.3,
+            "heightPt": 841.9,
+            "orientation": "Portrait",
+            "marginTopPt": 56.7,
+            "marginBottomPt": 56.7,
+            "marginLeftPt": 70.9,
+            "marginRightPt": 42.55,
+            "headerDistancePt": 28.35,
+            "footerDistancePt": 42.5
+          }
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Заголовок не для оглавления",
+          "text": "Предисловие",
+          "alignment": "Center",
+          "firstLineIndentPt": 0,
+          "spaceBeforePt": 6,
+          "spaceAfterPt": 6,
+          "lineSpacingMultiple": 1.5,
+          "pageBreakBefore": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Список в предисловии",
+          "text": "РАЗРАБОТАН ",
+          "alignment": "Justify",
+          "firstLineIndentPt": 0,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "listNumbering": {
+            "listKey": "num-12",
+            "level": 0,
+            "numberFormat": "decimal",
+            "levelText": "%1"
+          }
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Список в предисловии",
+          "text": "ВНЕСЕН ",
+          "alignment": "Justify",
+          "firstLineIndentPt": 0,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "listNumbering": {
+            "listKey": "num-12",
+            "level": 0,
+            "numberFormat": "decimal",
+            "levelText": "%1"
+          }
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Список в предисловии",
+          "text": "УТВЕРЖДЕН И ВВЕДЕН В ДЕЙСТВИЕ ",
+          "alignment": "Justify",
+          "firstLineIndentPt": 0,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "listNumbering": {
+            "listKey": "num-12",
+            "level": 0,
+            "numberFormat": "decimal",
+            "levelText": "%1"
+          }
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Список в предисловии",
+          "text": "ВВЕДЕН ВПЕРВЫЕ / ВЗАМЕН",
+          "alignment": "Justify",
+          "firstLineIndentPt": 0,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "listNumbering": {
+            "listKey": "num-12",
+            "level": 0,
+            "numberFormat": "decimal",
+            "levelText": "%1"
+          }
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Список в предисловии",
+          "text": "ИЗДАНИЕ ",
+          "alignment": "Justify",
+          "firstLineIndentPt": 0,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "listNumbering": {
+            "listKey": "num-12",
+            "level": 0,
+            "numberFormat": "decimal",
+            "levelText": "%1"
+          }
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "Правила применения настоящего стандарта установлены в статье 26 Федерального закона \"О стандартизации в Российской Федерации\". Информация об изменениях к настоящему стандарту публикуется в годовом (по состоянию на 1 января текущего года) информационном указателе \"Национальные стандарты\", а официальный текст изменений и поправок - в ежемесячно издаваемом информационном указателе \"Национальные стандарты\". В случае пересмотра (замены) или отмены настоящего стандарта соответствующее уведомление будет опубликовано в ближайшем выпуске ежемесячного информационного указателя \"Национальные стандарты\". Соответствующая информация, уведомление и тексты размещаются также в информационной системе общего пользования - на официальном сайте федерального органа исполнительной власти в сфере стандартизации в сети Интернет (www.gost.ru)",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1,
+          "runs": [
+            {
+              "text": "Правила применения настоящего стандарта установлены в статье 26 Федерального закона \"О стандартизации в Российской Федерации\". Информация об изменениях к настоящему стандарту публикуется в годовом (по состоянию на 1 января текущего года) информационном указателе \"Национальные стандарты\", а официальный текст изменений и поправок - в ежемесячно издаваемом информационном указателе \"Национальные стандарты\". В случае пересмотра (замены) или отмены настоящего стандарта соответствующее уведомление будет опубликовано в ближайшем выпуске ежемесячного информационного указателя \"Национальные стандарты\". Соответствующая информация, уведомление и тексты размещаются также в информационной системе общего пользования - на официальном сайте федерального органа исполнительной власти в сфере стандартизации в сети Интернет (www.gost.ru)",
+              "italic": true
+            }
+          ]
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "© Настоящий стандарт не может быть воспроизведен, тиражирован и распространен в качестве официального издания без разрешения федерального органа исполнительной власти в сфере стандартизации.",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Заголовок не для оглавления",
+          "text": "Содержание",
+          "alignment": "Center",
+          "firstLineIndentPt": 0,
+          "spaceBeforePt": 6,
+          "spaceAfterPt": 6,
+          "lineSpacingMultiple": 1.5,
+          "pageBreakBefore": true
+        }
+      },
+      {
+        "type": "toc",
+        "toc": {
+          "upperHeadingLevel": 1,
+          "lowerHeadingLevel": 3,
+          "useHyperlinks": true,
+          "sampleEntries": [
+            "1 Область применения\t4",
+            "2 Нормативные ссылки\t4",
+            "3 Термины, обозначения и сокращения\t4",
+            "3.1 Термины и определения\t4",
+            "3.2 Обозначения и сокращения\t5",
+            "4 Основные нормативные положения\t5",
+            "Приложение А (справочное) Наименование приложения 1\t6",
+            "Библиография\t7"
+          ]
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "pageBreak"
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "Normal",
+          "text": "НАЦИОНАЛЬНЫЙ СТАНДАРТ РОССИЙСКОЙ ФЕДЕРАЦИИ",
+          "alignment": "Center",
+          "spaceAfterPt": 6,
+          "lineSpacingMultiple": 1,
+          "runs": [
+            {
+              "text": "НАЦИОНАЛЬНЫЙ СТАНДАРТ РОССИЙСКОЙ ФЕДЕРАЦИИ",
+              "bold": true,
+              "allCaps": true,
+              "letterSpacingPt": 1
+            }
+          ]
+        }
+      },
+      {
+        "type": "table",
+        "table": {
+          "name": "Table2",
+          "rows": [
+            [
+              "[Введите групповой заголовок]"
+            ],
+            [
+              "[Введите заголовок НД]"
+            ],
+            [
+              "[Введите подзаголовок]"
+            ],
+            [
+              "[Введите наименование на английском языке]"
+            ]
+          ],
+          "styleName": "К Таблица Сетка",
+          "alignment": "Center",
+          "columnWidthsPt": [
+            481.85
+          ],
+          "borders": {
+            "top": {
+              "style": "thinThickSmallGap",
+              "sizePt": 3
+            },
+            "left": {
+              "style": "none"
+            },
+            "right": {
+              "style": "none"
+            },
+            "insideH": {
+              "style": "none"
+            },
+            "insideV": {
+              "style": "none"
+            }
+          },
+          "hasHeaderRow": false,
+          "structuredRows": [
+            {
+              "heightPt": 29,
+              "alignment": "Center",
+              "cells": [
+                {
+                  "colSpan": 1,
+                  "rowSpan": 1,
+                  "widthPt": 481.9,
+                  "verticalAlignment": "Center",
+                  "contentControl": {
+                    "alias": "групповой заголовок",
+                    "tag": "груп заголовок",
+                    "placeholderText": "[Введите групповой заголовок]",
+                    "isTemporary": true
+                  },
+                  "paragraphs": [
+                    {
+                      "style": "Body Text",
+                      "text": "[Введите групповой заголовок]",
+                      "alignment": "Center",
+                      "firstLineIndentPt": 0,
+                      "spaceAfterPt": 0,
+                      "lineSpacingMultiple": 1.5,
+                      "contentControl": {
+                        "alias": "групповой заголовок",
+                        "tag": "груп заголовок",
+                        "placeholderText": "[Введите групповой заголовок]",
+                        "isTemporary": true
+                      },
+                      "runs": [
+                        {
+                          "text": "[",
+                          "bold": true
+                        },
+                        {
+                          "text": "Введите групповой заголовок",
+                          "fontName": "Arial",
+                          "bold": true
+                        },
+                        {
+                          "text": "]",
+                          "bold": true
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "heightPt": 36.15,
+              "alignment": "Center",
+              "cells": [
+                {
+                  "colSpan": 1,
+                  "rowSpan": 1,
+                  "widthPt": 481.9,
+                  "verticalAlignment": "Center",
+                  "contentControl": {
+                    "alias": "заголовок НД",
+                    "tag": "заголовок НД",
+                    "placeholderText": "[Введите заголовок НД]",
+                    "isTemporary": true
+                  },
+                  "paragraphs": [
+                    {
+                      "style": "К Основной текст",
+                      "text": "[Введите заголовок НД]",
+                      "alignment": "Center",
+                      "firstLineIndentPt": 0,
+                      "spaceAfterPt": 0,
+                      "lineSpacingMultiple": 1,
+                      "contentControl": {
+                        "alias": "заголовок НД",
+                        "tag": "заголовок НД",
+                        "placeholderText": "[Введите заголовок НД]",
+                        "isTemporary": true
+                      },
+                      "runs": [
+                        {
+                          "text": "[Введите заголовок НД]",
+                          "bold": true,
+                          "allCaps": true
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "heightPt": 33.65,
+              "alignment": "Center",
+              "cells": [
+                {
+                  "colSpan": 1,
+                  "rowSpan": 1,
+                  "widthPt": 481.9,
+                  "verticalAlignment": "Center",
+                  "contentControl": {
+                    "alias": "подзаголовок",
+                    "tag": "подзаголовок",
+                    "placeholderText": "[Введите подзаголовок]",
+                    "isTemporary": true
+                  },
+                  "paragraphs": [
+                    {
+                      "style": "К Основной текст",
+                      "text": "[Введите подзаголовок]",
+                      "alignment": "Center",
+                      "firstLineIndentPt": 0,
+                      "spaceAfterPt": 0,
+                      "lineSpacingMultiple": 1,
+                      "contentControl": {
+                        "alias": "подзаголовок",
+                        "tag": "подзаголовок",
+                        "placeholderText": "[Введите подзаголовок]",
+                        "isTemporary": true
+                      },
+                      "runs": [
+                        {
+                          "text": "[Введите подзаголовок]",
+                          "bold": true
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "heightPt": 31.15,
+              "alignment": "Center",
+              "cells": [
+                {
+                  "colSpan": 1,
+                  "rowSpan": 1,
+                  "widthPt": 481.9,
+                  "verticalAlignment": "Center",
+                  "contentControl": {
+                    "alias": "наименование на английском",
+                    "tag": "наименование_англ",
+                    "placeholderText": "[Введите наименование на английском языке]",
+                    "isTemporary": true
+                  },
+                  "paragraphs": [
+                    {
+                      "style": "К Основной текст",
+                      "text": "[Введите наименование на английском языке]",
+                      "alignment": "Center",
+                      "firstLineIndentPt": 0,
+                      "spaceAfterPt": 0,
+                      "lineSpacingMultiple": 1,
+                      "contentControl": {
+                        "alias": "наименование на английском",
+                        "tag": "наименование_англ",
+                        "placeholderText": "[Введите наименование на английском языке]",
+                        "isTemporary": true
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "Normal",
+          "text": "Дата введения - ____________",
+          "alignment": "Right",
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "Normal",
+          "text": "",
+          "alignment": "Center",
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Заголовок 1",
+          "text": "Область применения",
+          "outlineLevel": 1,
+          "alignment": "Justify",
+          "spaceBeforePt": 12,
+          "spaceAfterPt": 12,
+          "lineSpacingMultiple": 1,
+          "keepWithNext": true,
+          "listNumbering": {
+            "listKey": "num-48",
+            "level": 0,
+            "numberFormat": "decimal",
+            "levelText": "%1"
+          }
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "Настоящий стандарт устанавливает ",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Заголовок 1",
+          "text": "Нормативные ссылки",
+          "outlineLevel": 1,
+          "alignment": "Justify",
+          "spaceBeforePt": 12,
+          "spaceAfterPt": 12,
+          "lineSpacingMultiple": 1,
+          "keepWithNext": true,
+          "listNumbering": {
+            "listKey": "num-48",
+            "level": 0,
+            "numberFormat": "decimal",
+            "levelText": "%1"
+          }
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "В настоящем стандарте использованы нормативные ссылки на следующие документы:",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Примечание",
+          "text": "Примечание – При пользовании настоящим стандартом целесообразно проверить действие ссылочных стандартов (сводов правил и/или классификаторов) в информационной системе общего пользования - на официальном сайте федерального органа исполнительной власти в сфере стандартизации в сети Интернет или по ежегодно издаваемому информационному указателю \"Национальные стандарты\", который опубликован по состоянию на 1 января текущего года, и по выпускам ежемесячно издаваемого информационного указателя \"Национальные стандарты\" за текущий год. Если заменен ссылочный документ, на который дана недатированная ссылка, то рекомендуется использовать действующую версию этого документа с учетом всех внесенных в данную версию изменений. Если заменен ссылочный документ, на который дана датированная ссылка, то рекомендуется использовать версию этого документа с указанным выше годом утверждения (принятия). Если после утверждения настоящего стандарта в ссылочный документ, на который дана датированная ссылка, внесено изменение, затрагивающее положение, на которое дана ссылка, то это положение рекомендуется применять без учета данного изменения. Если ссылочный документ отменен без замены, то положение, в котором дана ссылка на него, рекомендуется применять в части, не затрагивающей эту ссылку.",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 12,
+          "lineSpacingMultiple": 1
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Заголовок 1",
+          "text": "Термины, обозначения и сокращения",
+          "outlineLevel": 1,
+          "alignment": "Justify",
+          "spaceBeforePt": 12,
+          "spaceAfterPt": 12,
+          "lineSpacingMultiple": 1,
+          "keepWithNext": true,
+          "listNumbering": {
+            "listKey": "num-48",
+            "level": 0,
+            "numberFormat": "decimal",
+            "levelText": "%1"
+          }
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Заголовок 2",
+          "text": "Термины и определения",
+          "outlineLevel": 2,
+          "alignment": "Justify",
+          "spaceBeforePt": 12,
+          "spaceAfterPt": 12,
+          "lineSpacingMultiple": 1,
+          "keepWithNext": true,
+          "listNumbering": {
+            "listKey": "num-48",
+            "level": 1,
+            "numberFormat": "decimal",
+            "levelText": "%1.%2"
+          }
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "В настоящем стандарте применены следующие термины с соответствующими определениями:",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Заголовок 2",
+          "text": "Обозначения и сокращения",
+          "outlineLevel": 2,
+          "alignment": "Justify",
+          "spaceBeforePt": 12,
+          "spaceAfterPt": 12,
+          "lineSpacingMultiple": 1,
+          "keepWithNext": true,
+          "listNumbering": {
+            "listKey": "num-48",
+            "level": 1,
+            "numberFormat": "decimal",
+            "levelText": "%1.%2"
+          }
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "В настоящем документе применены следующие обозначения и сокращения:",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Заголовок 1",
+          "text": "Основные нормативные положения",
+          "outlineLevel": 1,
+          "alignment": "Justify",
+          "spaceBeforePt": 12,
+          "spaceAfterPt": 12,
+          "lineSpacingMultiple": 1,
+          "keepWithNext": true,
+          "listNumbering": {
+            "listKey": "num-48",
+            "level": 0,
+            "numberFormat": "decimal",
+            "levelText": "%1"
+          }
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Основной текст",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Заголовок 1 Приложения",
+          "text": "\n(справочное)\nНаименование приложения 1",
+          "outlineLevel": 1,
+          "alignment": "Center",
+          "firstLineIndentPt": 35.45,
+          "spaceBeforePt": 12,
+          "spaceAfterPt": 12,
+          "lineSpacingMultiple": 1,
+          "pageBreakBefore": true,
+          "keepWithNext": true,
+          "listNumbering": {
+            "listKey": "num-2",
+            "level": 0,
+            "numberFormat": "russianUpper",
+            "levelText": "Приложение %1"
+          }
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Текст приложения",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Колонтитул",
+          "text": "",
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Текст приложения",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Текст приложения",
+          "text": "",
+          "alignment": "Justify",
+          "firstLineIndentPt": 35.45,
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1.5,
+          "isEmpty": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Заголовок библиографии",
+          "text": "Библиография",
+          "outlineLevel": 1,
+          "alignment": "Center",
+          "firstLineIndentPt": 0,
+          "spaceAfterPt": 12,
+          "lineSpacingMultiple": 1.5,
+          "pageBreakBefore": true
+        }
+      },
+      {
+        "type": "paragraph",
+        "paragraph": {
+          "style": "К Список литературы",
+          "text": "",
+          "alignment": "Justify",
+          "spaceAfterPt": 0,
+          "lineSpacingMultiple": 1,
+          "isEmpty": true,
+          "listNumbering": {
+            "listKey": "num-37",
+            "level": 0,
+            "numberFormat": "decimal",
+            "levelText": "[%1]"
+          }
+        }
+      }
+    ],
+    "paragraphs": [
+      {
+        "style": "Normal",
+        "text": "[Введите групповой заголовок]",
+        "alignment": "Center",
+        "spaceBeforePt": 18,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1,
+        "contentControl": {
+          "alias": "групповой заголовок",
+          "tag": "груп заголовок",
+          "placeholderText": "[Введите групповой заголовок]",
+          "isTemporary": true
+        },
+        "runs": [
+          {
+            "text": "[Введите групповой заголовок]",
+            "fontSize": 18,
+            "bold": true
+          }
+        ]
+      },
+      {
+        "style": "Normal",
+        "text": "[Введите заголовок НД]",
+        "alignment": "Center",
+        "spaceBeforePt": 18,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1,
+        "contentControl": {
+          "alias": "заголовок НД",
+          "tag": "заголовок НД",
+          "placeholderText": "[Введите заголовок НД]",
+          "isTemporary": true
+        },
+        "runs": [
+          {
+            "text": "[Введите заголовок НД]",
+            "fontSize": 18,
+            "bold": true,
+            "allCaps": true
+          }
+        ]
+      },
+      {
+        "style": "Normal",
+        "text": "[Введите подзаголовок]",
+        "alignment": "Center",
+        "spaceBeforePt": 18,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1,
+        "contentControl": {
+          "alias": "подзаголовок",
+          "tag": "подзаголовок",
+          "placeholderText": "[Введите подзаголовок]",
+          "isTemporary": true
+        },
+        "runs": [
+          {
+            "text": "[Введите подзаголовок]",
+            "fontSize": 18,
+            "bold": true
+          }
+        ]
+      },
+      {
+        "style": "Normal",
+        "text": "Издание официальное",
+        "alignment": "Center",
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1,
+        "runs": [
+          {
+            "text": "Издание официальное",
+            "bold": true
+          }
+        ]
+      },
+      {
+        "style": "К Заголовок не для оглавления",
+        "text": "Предисловие",
+        "alignment": "Center",
+        "firstLineIndentPt": 0,
+        "spaceBeforePt": 6,
+        "spaceAfterPt": 6,
+        "lineSpacingMultiple": 1.5,
+        "pageBreakBefore": true
+      },
+      {
+        "style": "К Список в предисловии",
+        "text": "РАЗРАБОТАН ",
+        "alignment": "Justify",
+        "firstLineIndentPt": 0,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1.5,
+        "listNumbering": {
+          "listKey": "num-12",
+          "level": 0,
+          "numberFormat": "decimal",
+          "levelText": "%1"
+        }
+      },
+      {
+        "style": "К Список в предисловии",
+        "text": "ВНЕСЕН ",
+        "alignment": "Justify",
+        "firstLineIndentPt": 0,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1.5,
+        "listNumbering": {
+          "listKey": "num-12",
+          "level": 0,
+          "numberFormat": "decimal",
+          "levelText": "%1"
+        }
+      },
+      {
+        "style": "К Список в предисловии",
+        "text": "УТВЕРЖДЕН И ВВЕДЕН В ДЕЙСТВИЕ ",
+        "alignment": "Justify",
+        "firstLineIndentPt": 0,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1.5,
+        "listNumbering": {
+          "listKey": "num-12",
+          "level": 0,
+          "numberFormat": "decimal",
+          "levelText": "%1"
+        }
+      },
+      {
+        "style": "К Список в предисловии",
+        "text": "ВВЕДЕН ВПЕРВЫЕ / ВЗАМЕН",
+        "alignment": "Justify",
+        "firstLineIndentPt": 0,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1.5,
+        "listNumbering": {
+          "listKey": "num-12",
+          "level": 0,
+          "numberFormat": "decimal",
+          "levelText": "%1"
+        }
+      },
+      {
+        "style": "К Список в предисловии",
+        "text": "ИЗДАНИЕ ",
+        "alignment": "Justify",
+        "firstLineIndentPt": 0,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1.5,
+        "listNumbering": {
+          "listKey": "num-12",
+          "level": 0,
+          "numberFormat": "decimal",
+          "levelText": "%1"
+        }
+      },
+      {
+        "style": "К Основной текст",
+        "text": "Правила применения настоящего стандарта установлены в статье 26 Федерального закона \"О стандартизации в Российской Федерации\". Информация об изменениях к настоящему стандарту публикуется в годовом (по состоянию на 1 января текущего года) информационном указателе \"Национальные стандарты\", а официальный текст изменений и поправок - в ежемесячно издаваемом информационном указателе \"Национальные стандарты\". В случае пересмотра (замены) или отмены настоящего стандарта соответствующее уведомление будет опубликовано в ближайшем выпуске ежемесячного информационного указателя \"Национальные стандарты\". Соответствующая информация, уведомление и тексты размещаются также в информационной системе общего пользования - на официальном сайте федерального органа исполнительной власти в сфере стандартизации в сети Интернет (www.gost.ru)",
+        "alignment": "Justify",
+        "firstLineIndentPt": 35.45,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1,
+        "runs": [
+          {
+            "text": "Правила применения настоящего стандарта установлены в статье 26 Федерального закона \"О стандартизации в Российской Федерации\". Информация об изменениях к настоящему стандарту публикуется в годовом (по состоянию на 1 января текущего года) информационном указателе \"Национальные стандарты\", а официальный текст изменений и поправок - в ежемесячно издаваемом информационном указателе \"Национальные стандарты\". В случае пересмотра (замены) или отмены настоящего стандарта соответствующее уведомление будет опубликовано в ближайшем выпуске ежемесячного информационного указателя \"Национальные стандарты\". Соответствующая информация, уведомление и тексты размещаются также в информационной системе общего пользования - на официальном сайте федерального органа исполнительной власти в сфере стандартизации в сети Интернет (www.gost.ru)",
+            "italic": true
+          }
+        ]
+      },
+      {
+        "style": "К Основной текст",
+        "text": "© Настоящий стандарт не может быть воспроизведен, тиражирован и распространен в качестве официального издания без разрешения федерального органа исполнительной власти в сфере стандартизации.",
+        "alignment": "Justify",
+        "firstLineIndentPt": 35.45,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1
+      },
+      {
+        "style": "К Заголовок не для оглавления",
+        "text": "Содержание",
+        "alignment": "Center",
+        "firstLineIndentPt": 0,
+        "spaceBeforePt": 6,
+        "spaceAfterPt": 6,
+        "lineSpacingMultiple": 1.5,
+        "pageBreakBefore": true
+      },
+      {
+        "style": "Normal",
+        "text": "НАЦИОНАЛЬНЫЙ СТАНДАРТ РОССИЙСКОЙ ФЕДЕРАЦИИ",
+        "alignment": "Center",
+        "spaceAfterPt": 6,
+        "lineSpacingMultiple": 1,
+        "runs": [
+          {
+            "text": "НАЦИОНАЛЬНЫЙ СТАНДАРТ РОССИЙСКОЙ ФЕДЕРАЦИИ",
+            "bold": true,
+            "allCaps": true,
+            "letterSpacingPt": 1
+          }
+        ]
+      },
+      {
+        "style": "Normal",
+        "text": "Дата введения - ____________",
+        "alignment": "Right",
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1
+      },
+      {
+        "style": "К Заголовок 1",
+        "text": "Область применения",
+        "outlineLevel": 1,
+        "alignment": "Justify",
+        "spaceBeforePt": 12,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1,
+        "keepWithNext": true,
+        "listNumbering": {
+          "listKey": "num-48",
+          "level": 0,
+          "numberFormat": "decimal",
+          "levelText": "%1"
+        }
+      },
+      {
+        "style": "К Основной текст",
+        "text": "Настоящий стандарт устанавливает ",
+        "alignment": "Justify",
+        "firstLineIndentPt": 35.45,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1.5
+      },
+      {
+        "style": "К Заголовок 1",
+        "text": "Нормативные ссылки",
+        "outlineLevel": 1,
+        "alignment": "Justify",
+        "spaceBeforePt": 12,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1,
+        "keepWithNext": true,
+        "listNumbering": {
+          "listKey": "num-48",
+          "level": 0,
+          "numberFormat": "decimal",
+          "levelText": "%1"
+        }
+      },
+      {
+        "style": "К Основной текст",
+        "text": "В настоящем стандарте использованы нормативные ссылки на следующие документы:",
+        "alignment": "Justify",
+        "firstLineIndentPt": 35.45,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1.5
+      },
+      {
+        "style": "К Примечание",
+        "text": "Примечание – При пользовании настоящим стандартом целесообразно проверить действие ссылочных стандартов (сводов правил и/или классификаторов) в информационной системе общего пользования - на официальном сайте федерального органа исполнительной власти в сфере стандартизации в сети Интернет или по ежегодно издаваемому информационному указателю \"Национальные стандарты\", который опубликован по состоянию на 1 января текущего года, и по выпускам ежемесячно издаваемого информационного указателя \"Национальные стандарты\" за текущий год. Если заменен ссылочный документ, на который дана недатированная ссылка, то рекомендуется использовать действующую версию этого документа с учетом всех внесенных в данную версию изменений. Если заменен ссылочный документ, на который дана датированная ссылка, то рекомендуется использовать версию этого документа с указанным выше годом утверждения (принятия). Если после утверждения настоящего стандарта в ссылочный документ, на который дана датированная ссылка, внесено изменение, затрагивающее положение, на которое дана ссылка, то это положение рекомендуется применять без учета данного изменения. Если ссылочный документ отменен без замены, то положение, в котором дана ссылка на него, рекомендуется применять в части, не затрагивающей эту ссылку.",
+        "alignment": "Justify",
+        "firstLineIndentPt": 35.45,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1
+      },
+      {
+        "style": "К Заголовок 1",
+        "text": "Термины, обозначения и сокращения",
+        "outlineLevel": 1,
+        "alignment": "Justify",
+        "spaceBeforePt": 12,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1,
+        "keepWithNext": true,
+        "listNumbering": {
+          "listKey": "num-48",
+          "level": 0,
+          "numberFormat": "decimal",
+          "levelText": "%1"
+        }
+      },
+      {
+        "style": "К Заголовок 2",
+        "text": "Термины и определения",
+        "outlineLevel": 2,
+        "alignment": "Justify",
+        "spaceBeforePt": 12,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1,
+        "keepWithNext": true,
+        "listNumbering": {
+          "listKey": "num-48",
+          "level": 1,
+          "numberFormat": "decimal",
+          "levelText": "%1.%2"
+        }
+      },
+      {
+        "style": "К Основной текст",
+        "text": "В настоящем стандарте применены следующие термины с соответствующими определениями:",
+        "alignment": "Justify",
+        "firstLineIndentPt": 35.45,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1.5
+      },
+      {
+        "style": "К Заголовок 2",
+        "text": "Обозначения и сокращения",
+        "outlineLevel": 2,
+        "alignment": "Justify",
+        "spaceBeforePt": 12,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1,
+        "keepWithNext": true,
+        "listNumbering": {
+          "listKey": "num-48",
+          "level": 1,
+          "numberFormat": "decimal",
+          "levelText": "%1.%2"
+        }
+      },
+      {
+        "style": "К Основной текст",
+        "text": "В настоящем документе применены следующие обозначения и сокращения:",
+        "alignment": "Justify",
+        "firstLineIndentPt": 35.45,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1.5
+      },
+      {
+        "style": "К Заголовок 1",
+        "text": "Основные нормативные положения",
+        "outlineLevel": 1,
+        "alignment": "Justify",
+        "spaceBeforePt": 12,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1,
+        "keepWithNext": true,
+        "listNumbering": {
+          "listKey": "num-48",
+          "level": 0,
+          "numberFormat": "decimal",
+          "levelText": "%1"
+        }
+      },
+      {
+        "style": "К Заголовок 1 Приложения",
+        "text": "\n(справочное)\nНаименование приложения 1",
+        "outlineLevel": 1,
+        "alignment": "Center",
+        "firstLineIndentPt": 35.45,
+        "spaceBeforePt": 12,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1,
+        "pageBreakBefore": true,
+        "keepWithNext": true,
+        "listNumbering": {
+          "listKey": "num-2",
+          "level": 0,
+          "numberFormat": "russianUpper",
+          "levelText": "Приложение %1"
+        }
+      },
+      {
+        "style": "К Заголовок библиографии",
+        "text": "Библиография",
+        "outlineLevel": 1,
+        "alignment": "Center",
+        "firstLineIndentPt": 0,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1.5,
+        "pageBreakBefore": true
+      }
+    ],
+    "tables": [
+      {
+        "name": "Table1",
+        "rows": [
+          [
+            "Акционерное общество\n«Кодекс»"
+          ],
+          [
+            "",
+            "НАЦИОНАЛЬНЫЙ СТАНДАРТ РОССИЙСКОЙ ФЕДЕРАЦИИ",
+            "[Обозначение НД]"
+          ]
+        ],
+        "styleName": "Table Grid",
+        "alignment": "Center",
+        "widthPt": 489.05,
+        "columnWidthsPt": [
+          134.7,
+          205.5,
+          148.85
+        ],
+        "borders": {
+          "top": {
+            "style": "none"
+          },
+          "bottom": {
+            "style": "none"
+          },
+          "left": {
+            "style": "none"
+          },
+          "right": {
+            "style": "none"
+          },
+          "insideH": {
+            "style": "none"
+          },
+          "insideV": {
+            "style": "none"
+          }
+        },
+        "hasHeaderRow": false,
+        "structuredRows": [
+          {
+            "heightPt": 56.75,
+            "alignment": "Center",
+            "cells": [
+              {
+                "colSpan": 3,
+                "rowSpan": 1,
+                "widthPt": 489.05,
+                "verticalAlignment": "Center",
+                "borders": {
+                  "top": {
+                    "style": "single",
+                    "sizePt": 1.5
+                  },
+                  "bottom": {
+                    "style": "single",
+                    "sizePt": 1.5
+                  }
+                },
+                "paragraphs": [
+                  {
+                    "style": "Normal",
+                    "text": "Акционерное общество",
+                    "alignment": "Center",
+                    "spaceAfterPt": 0,
+                    "lineSpacingMultiple": 1.5,
+                    "runs": [
+                      {
+                        "text": "Акционерное общество",
+                        "fontSize": 12,
+                        "bold": true,
+                        "allCaps": true
+                      }
+                    ]
+                  },
+                  {
+                    "style": "Normal",
+                    "text": "«Кодекс»",
+                    "alignment": "Center",
+                    "spaceAfterPt": 0,
+                    "lineSpacingMultiple": 1.5,
+                    "runs": [
+                      {
+                        "text": "«Кодекс»",
+                        "fontSize": 12,
+                        "bold": true,
+                        "allCaps": true
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "heightPt": 103.45,
+            "alignment": "Center",
+            "cells": [
+              {
+                "colSpan": 1,
+                "rowSpan": 1,
+                "widthPt": 134.7,
+                "borders": {
+                  "top": {
+                    "style": "single",
+                    "sizePt": 1.5
+                  },
+                  "bottom": {
+                    "style": "single",
+                    "sizePt": 1.5
+                  }
+                },
+                "paragraphs": [
+                  {
+                    "style": "Normal",
+                    "text": "",
+                    "spaceAfterPt": 0,
+                    "lineSpacingMultiple": 1,
+                    "runs": [
+                      {
+                        "text": "",
+                        "image": {
+                          "name": "131e2122 IEC 62841-3-14-2019-2.jpg",
+                          "contentType": "image/jpeg",
+                          "base64Data": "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",
+                          "widthPt": 122.65,
+                          "heightPt": 69
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "colSpan": 1,
+                "rowSpan": 1,
+                "widthPt": 205.5,
+                "verticalAlignment": "Center",
+                "borders": {
+                  "top": {
+                    "style": "single",
+                    "sizePt": 1.5
+                  },
+                  "bottom": {
+                    "style": "single",
+                    "sizePt": 1.5
+                  }
+                },
+                "paragraphs": [
+                  {
+                    "style": "Normal",
+                    "text": "НАЦИОНАЛЬНЫЙ СТАНДАРТ РОССИЙСКОЙ ФЕДЕРАЦИИ",
+                    "alignment": "Center",
+                    "spaceAfterPt": 0,
+                    "lineSpacingMultiple": 1,
+                    "runs": [
+                      {
+                        "text": "НАЦИОНАЛЬНЫЙ СТАНДАРТ РОССИЙСКОЙ ФЕДЕРАЦИИ",
+                        "bold": true,
+                        "allCaps": true,
+                        "letterSpacingPt": 3
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "colSpan": 1,
+                "rowSpan": 1,
+                "widthPt": 148.85,
+                "verticalAlignment": "Center",
+                "borders": {
+                  "top": {
+                    "style": "single",
+                    "sizePt": 1.5
+                  },
+                  "bottom": {
+                    "style": "single",
+                    "sizePt": 1.5
+                  }
+                },
+                "contentControl": {
+                  "tag": "НД",
+                  "placeholderText": "[Обозначение НД]",
+                  "isTemporary": true
+                },
+                "paragraphs": [
+                  {
+                    "style": "Normal",
+                    "text": "[Обозначение НД]",
+                    "alignment": "Center",
+                    "spaceAfterPt": 0,
+                    "lineSpacingMultiple": 1,
+                    "contentControl": {
+                      "tag": "НД",
+                      "placeholderText": "[Обозначение НД]",
+                      "isTemporary": true
+                    },
+                    "runs": [
+                      {
+                        "text": "[Обозначение НД]",
+                        "bold": true
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Table2",
+        "rows": [
+          [
+            "[Введите групповой заголовок]"
+          ],
+          [
+            "[Введите заголовок НД]"
+          ],
+          [
+            "[Введите подзаголовок]"
+          ],
+          [
+            "[Введите наименование на английском языке]"
+          ]
+        ],
+        "styleName": "К Таблица Сетка",
+        "alignment": "Center",
+        "columnWidthsPt": [
+          481.85
+        ],
+        "borders": {
+          "top": {
+            "style": "thinThickSmallGap",
+            "sizePt": 3
+          },
+          "left": {
+            "style": "none"
+          },
+          "right": {
+            "style": "none"
+          },
+          "insideH": {
+            "style": "none"
+          },
+          "insideV": {
+            "style": "none"
+          }
+        },
+        "hasHeaderRow": false,
+        "structuredRows": [
+          {
+            "heightPt": 29,
+            "alignment": "Center",
+            "cells": [
+              {
+                "colSpan": 1,
+                "rowSpan": 1,
+                "widthPt": 481.9,
+                "verticalAlignment": "Center",
+                "contentControl": {
+                  "alias": "групповой заголовок",
+                  "tag": "груп заголовок",
+                  "placeholderText": "[Введите групповой заголовок]",
+                  "isTemporary": true
+                },
+                "paragraphs": [
+                  {
+                    "style": "Body Text",
+                    "text": "[Введите групповой заголовок]",
+                    "alignment": "Center",
+                    "firstLineIndentPt": 0,
+                    "spaceAfterPt": 0,
+                    "lineSpacingMultiple": 1.5,
+                    "contentControl": {
+                      "alias": "групповой заголовок",
+                      "tag": "груп заголовок",
+                      "placeholderText": "[Введите групповой заголовок]",
+                      "isTemporary": true
+                    },
+                    "runs": [
+                      {
+                        "text": "[",
+                        "bold": true
+                      },
+                      {
+                        "text": "Введите групповой заголовок",
+                        "fontName": "Arial",
+                        "bold": true
+                      },
+                      {
+                        "text": "]",
+                        "bold": true
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "heightPt": 36.15,
+            "alignment": "Center",
+            "cells": [
+              {
+                "colSpan": 1,
+                "rowSpan": 1,
+                "widthPt": 481.9,
+                "verticalAlignment": "Center",
+                "contentControl": {
+                  "alias": "заголовок НД",
+                  "tag": "заголовок НД",
+                  "placeholderText": "[Введите заголовок НД]",
+                  "isTemporary": true
+                },
+                "paragraphs": [
+                  {
+                    "style": "К Основной текст",
+                    "text": "[Введите заголовок НД]",
+                    "alignment": "Center",
+                    "firstLineIndentPt": 0,
+                    "spaceAfterPt": 0,
+                    "lineSpacingMultiple": 1,
+                    "contentControl": {
+                      "alias": "заголовок НД",
+                      "tag": "заголовок НД",
+                      "placeholderText": "[Введите заголовок НД]",
+                      "isTemporary": true
+                    },
+                    "runs": [
+                      {
+                        "text": "[Введите заголовок НД]",
+                        "bold": true,
+                        "allCaps": true
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "heightPt": 33.65,
+            "alignment": "Center",
+            "cells": [
+              {
+                "colSpan": 1,
+                "rowSpan": 1,
+                "widthPt": 481.9,
+                "verticalAlignment": "Center",
+                "contentControl": {
+                  "alias": "подзаголовок",
+                  "tag": "подзаголовок",
+                  "placeholderText": "[Введите подзаголовок]",
+                  "isTemporary": true
+                },
+                "paragraphs": [
+                  {
+                    "style": "К Основной текст",
+                    "text": "[Введите подзаголовок]",
+                    "alignment": "Center",
+                    "firstLineIndentPt": 0,
+                    "spaceAfterPt": 0,
+                    "lineSpacingMultiple": 1,
+                    "contentControl": {
+                      "alias": "подзаголовок",
+                      "tag": "подзаголовок",
+                      "placeholderText": "[Введите подзаголовок]",
+                      "isTemporary": true
+                    },
+                    "runs": [
+                      {
+                        "text": "[Введите подзаголовок]",
+                        "bold": true
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "heightPt": 31.15,
+            "alignment": "Center",
+            "cells": [
+              {
+                "colSpan": 1,
+                "rowSpan": 1,
+                "widthPt": 481.9,
+                "verticalAlignment": "Center",
+                "contentControl": {
+                  "alias": "наименование на английском",
+                  "tag": "наименование_англ",
+                  "placeholderText": "[Введите наименование на английском языке]",
+                  "isTemporary": true
+                },
+                "paragraphs": [
+                  {
+                    "style": "К Основной текст",
+                    "text": "[Введите наименование на английском языке]",
+                    "alignment": "Center",
+                    "firstLineIndentPt": 0,
+                    "spaceAfterPt": 0,
+                    "lineSpacingMultiple": 1,
+                    "contentControl": {
+                      "alias": "наименование на английском",
+                      "tag": "наименование_англ",
+                      "placeholderText": "[Введите наименование на английском языке]",
+                      "isTemporary": true
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "settings": {
+    "font": "Times New Roman",
+    "fontSize": 14,
+    "pageSetup": {
+      "widthPt": 595.3,
+      "heightPt": 841.9,
+      "orientation": "Portrait",
+      "marginTopPt": 56.7,
+      "marginBottomPt": 56.7,
+      "marginLeftPt": 56.7,
+      "marginRightPt": 28.35,
+      "headerDistancePt": 28.35,
+      "footerDistancePt": 35.45,
+      "differentFirstPage": true,
+      "pageNumberFormat": "upperRoman"
+    },
+    "headersFooters": {
+      "header": {
+        "blocks": [
+          {
+            "type": "table",
+            "table": {
+              "name": "HeaderFooterTable1",
+              "rows": [
+                [
+                  "",
+                  "[Введите наименование НД]",
+                  ""
+                ]
+              ],
+              "styleName": "Table Grid",
+              "columnWidthsPt": [
+                112.15,
+                225.1,
+                139.7
+              ],
+              "hasHeaderRow": false,
+              "structuredRows": [
+                {
+                  "heightPt": 14.15,
+                  "cells": [
+                    {
+                      "colSpan": 1,
+                      "rowSpan": 1,
+                      "widthPt": 113.35,
+                      "verticalAlignment": "Center",
+                      "paragraphs": [
+                        {
+                          "style": "Normal",
+                          "text": "",
+                          "alignment": "Center",
+                          "spaceAfterPt": 0,
+                          "lineSpacingMultiple": 1,
+                          "isEmpty": true
+                        }
+                      ]
+                    },
+                    {
+                      "colSpan": 1,
+                      "rowSpan": 1,
+                      "widthPt": 226.85,
+                      "verticalAlignment": "Center",
+                      "contentControl": {
+                        "tag": "kodeks_construct_hf_fullname",
+                        "placeholderText": "[Введите наименование НД]",
+                        "isTemporary": true
+                      },
+                      "paragraphs": [
+                        {
+                          "style": "Normal",
+                          "text": "[Введите наименование НД]",
+                          "alignment": "Center",
+                          "spaceAfterPt": 0,
+                          "lineSpacingMultiple": 1,
+                          "contentControl": {
+                            "tag": "kodeks_construct_hf_fullname",
+                            "placeholderText": "[Введите наименование НД]",
+                            "isTemporary": true
+                          },
+                          "runs": [
+                            {
+                              "text": "[Введите наименование НД]",
+                              "fontSize": 10
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "colSpan": 1,
+                      "rowSpan": 1,
+                      "widthPt": 141.2,
+                      "verticalAlignment": "Center",
+                      "paragraphs": [
+                        {
+                          "style": "Normal",
+                          "text": "",
+                          "alignment": "Center",
+                          "spaceAfterPt": 0,
+                          "lineSpacingMultiple": 1,
+                          "isEmpty": true
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "footer": {
+        "blocks": [
+          {
+            "type": "paragraph",
+            "paragraph": {
+              "style": "К Нижний колонтитул",
+              "text": "",
+              "alignment": "Right",
+              "spaceAfterPt": 0,
+              "lineSpacingMultiple": 1,
+              "runs": [
+                {
+                  "text": "",
+                  "fieldCode": "PAGE   \\* MERGEFORMAT"
+                }
+              ]
+            }
+          }
+        ],
+        "showPageNumber": true,
+        "pageNumberAlignment": "Right"
+      },
+      "firstPageFooter": {
+        "blocks": [
+          {
+            "type": "paragraph",
+            "paragraph": {
+              "style": "Normal",
+              "text": "Санкт-Петербург",
+              "alignment": "Center",
+              "spaceAfterPt": 0,
+              "lineSpacingMultiple": 1,
+              "runs": [
+                {
+                  "text": "Санкт-Петербург",
+                  "bold": true
+                }
+              ]
+            }
+          },
+          {
+            "type": "paragraph",
+            "paragraph": {
+              "style": "Normal",
+              "text": "2022",
+              "alignment": "Center",
+              "spaceAfterPt": 0,
+              "lineSpacingMultiple": 1,
+              "runs": [
+                {
+                  "text": "2022",
+                  "bold": true
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "styles": [
+      {
+        "id": "ae",
+        "name": "Normal",
+        "fontName": "Times New Roman",
+        "fontSize": 14,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1
+      },
+      {
+        "id": "af4",
+        "name": "К Основной текст",
+        "fontName": "Times New Roman",
+        "fontSize": 12,
+        "alignment": "Justify",
+        "firstLineIndentPt": 35.45,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1.5
+      },
+      {
+        "id": "af6",
+        "name": "К Заголовок не для оглавления",
+        "basedOn": "К Основной текст",
+        "fontName": "Times New Roman",
+        "fontSize": 16,
+        "bold": true,
+        "alignment": "Center",
+        "firstLineIndentPt": 0,
+        "spaceBeforePt": 6,
+        "spaceAfterPt": 6,
+        "lineSpacingMultiple": 1.5,
+        "pageBreakBefore": true
+      },
+      {
+        "id": "ac",
+        "name": "К Список в предисловии",
+        "basedOn": "К Основной текст",
+        "fontName": "Times New Roman",
+        "fontSize": 12,
+        "alignment": "Justify",
+        "firstLineIndentPt": 0,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1.5,
+        "listNumbering": {
+          "listKey": "num-12",
+          "level": 0,
+          "numberFormat": "decimal",
+          "levelText": "%1"
+        }
+      },
+      {
+        "id": "affc",
+        "name": "Body Text",
+        "fontName": "Times New Roman",
+        "fontSize": 12,
+        "alignment": "Justify",
+        "firstLineIndentPt": 35.45,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1.5
+      },
+      {
+        "id": "14",
+        "name": "К Заголовок 1",
+        "outlineLevel": 1,
+        "fontName": "Times New Roman",
+        "fontSize": 16,
+        "bold": true,
+        "alignment": "Justify",
+        "spaceBeforePt": 12,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1,
+        "keepWithNext": true,
+        "keepLinesTogether": true,
+        "listNumbering": {
+          "listKey": "num-48",
+          "level": 0,
+          "numberFormat": "decimal",
+          "levelText": "%1"
+        }
+      },
+      {
+        "id": "afe",
+        "name": "К Примечание",
+        "basedOn": "К Основной текст",
+        "fontName": "Times New Roman",
+        "fontSize": 12,
+        "alignment": "Justify",
+        "firstLineIndentPt": 35.45,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1
+      },
+      {
+        "id": "24",
+        "name": "К Заголовок 2",
+        "outlineLevel": 2,
+        "fontName": "Times New Roman",
+        "fontSize": 12,
+        "bold": true,
+        "alignment": "Justify",
+        "spaceBeforePt": 12,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1,
+        "keepWithNext": true,
+        "keepLinesTogether": true,
+        "listNumbering": {
+          "listKey": "num-48",
+          "level": 1,
+          "numberFormat": "decimal",
+          "levelText": "%1.%2"
+        }
+      },
+      {
+        "id": "15",
+        "name": "К Заголовок 1 Приложения",
+        "basedOn": "К Основной текст",
+        "outlineLevel": 1,
+        "fontName": "Times New Roman",
+        "fontSize": 12,
+        "bold": true,
+        "alignment": "Center",
+        "firstLineIndentPt": 35.45,
+        "spaceBeforePt": 12,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1,
+        "pageBreakBefore": true,
+        "keepWithNext": true,
+        "listNumbering": {
+          "listKey": "num-2",
+          "level": 0,
+          "numberFormat": "russianUpper",
+          "levelText": "Приложение %1"
+        }
+      },
+      {
+        "id": "afff4",
+        "name": "К Текст приложения",
+        "basedOn": "К Основной текст",
+        "fontName": "Times New Roman",
+        "fontSize": 12,
+        "alignment": "Justify",
+        "firstLineIndentPt": 35.45,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1.5
+      },
+      {
+        "id": "af8",
+        "name": "К Колонтитул",
+        "fontName": "Times New Roman",
+        "fontSize": 12,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1
+      },
+      {
+        "id": "afff5",
+        "name": "К Заголовок библиографии",
+        "basedOn": "К Заголовок для оглавления",
+        "outlineLevel": 1,
+        "fontName": "Times New Roman",
+        "fontSize": 16,
+        "bold": true,
+        "alignment": "Center",
+        "firstLineIndentPt": 0,
+        "spaceAfterPt": 12,
+        "lineSpacingMultiple": 1.5,
+        "pageBreakBefore": true
+      },
+      {
+        "id": "a6",
+        "name": "К Список литературы",
+        "fontName": "Times New Roman",
+        "fontSize": 12,
+        "alignment": "Justify",
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1,
+        "listNumbering": {
+          "listKey": "num-37",
+          "level": 0,
+          "numberFormat": "decimal",
+          "levelText": "[%1]"
+        }
+      },
+      {
+        "id": "afa",
+        "name": "К Нижний колонтитул",
+        "fontName": "Times New Roman",
+        "fontSize": 12,
+        "spaceAfterPt": 0,
+        "lineSpacingMultiple": 1
+      }
+    ],
+    "structureConfig": {
+      "partitions": [
+        {
+          "name": "Предисловие",
+          "isRequired": true
+        },
+        {
+          "name": "Содержание",
+          "isRequired": false
+        },
+        {
+          "name": "Область применения",
+          "isRequired": true
+        },
+        {
+          "name": "Нормативные ссылки",
+          "isRequired": false
+        },
+        {
+          "name": "Термины, определения и сокращения",
+          "isRequired": false
+        }
+      ],
+      "pictureNumberingMode": 1,
+      "tableNumberingMode": 1,
+      "formulaNumberingMode": 1
+    }
+  },
+  "metadata": {
+    "author": "Команда надстройки Конструктор НД.",
+    "createdAt": "2026-03-02T11:15:21.7719828Z",
+    "description": "Extracted from OpenXML template 'new_GOST_stend.dotx' (62 blocks, 28 paragraphs, 2 tables, 14 styles)",
+    "version": 1,
+    "templateSource": "new_GOST_stend.dotx"
+  },
+  "createdAt": "2026-11-25T20:33:30.1124883"
+}

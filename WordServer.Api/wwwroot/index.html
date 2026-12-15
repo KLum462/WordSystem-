@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WordSystem — Карточка документа</title>
+  <link rel="stylesheet" href="/css/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+          <polyline points="14 2 14 8 20 8"></polyline>
+          <line x1="8" y1="13" x2="16" y2="13"></line>
+          <line x1="8" y1="17" x2="13" y2="17"></line>
+        </svg>
+        <span class="brand-name">WordSystem</span>
+        <span class="brand-sep">/</span>
+        <span class="brand-section">Карточка документа</span>
+      </div>
+    </div>
+
+    <div id="topbarDocContext" class="topbar-center hidden">
+      <span id="topbarDocTitle" class="topbar-doc-title"></span>
+      <span id="topbarDocId" class="topbar-doc-id"></span>
+    </div>
+
+    <div class="topbar-right">
+      <a class="nav-link" href="/swagger" target="_blank" rel="noopener">API (Swagger)</a>
+      <div id="userChip" class="user-panel hidden">
+        <span class="user-dot" aria-hidden="true"></span>
+        <span id="userLabel" class="user-name"></span>
+        <span id="userRole" class="user-role"></span>
+        <button id="logoutBtn" class="btn-text" type="button">Выйти</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Экран входа -->
+  <main id="authSection" class="auth-screen">
+    <section class="auth-box">
+      <div class="auth-header">
+        <svg class="auth-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+          <polyline points="14 2 14 8 20 8"></polyline>
+          <line x1="8" y1="13" x2="16" y2="13"></line>
+          <line x1="8" y1="17" x2="13" y2="17"></line>
+        </svg>
+        <div>
+          <h1>Вход в систему</h1>
+          <p class="auth-sub">Просмотр и поиск JSON-представлений документов и шаблонов в БД</p>
+        </div>
+      </div>
+
+      <div class="underline-tabs" role="tablist">
+        <button id="tabLoginPass" class="underline-tab active" type="button">Логин и пароль</button>
+        <button id="tabApiKey" class="underline-tab" type="button">Ключ доступа (API Key)</button>
+      </div>
+
+      <form id="loginForm" class="form-stack">
+        <label class="field">
+          <span>Имя пользователя</span>
+          <input id="usernameInput" type="text" value="admin" autocomplete="username" required />
+        </label>
+        <label class="field">
+          <span>Пароль</span>
+          <input id="passwordInput" type="password" value="admin123" autocomplete="current-password" required />
+        </label>
+        <button class="btn btn-primary btn-full" type="submit">Войти</button>
+        <div class="form-note">Учебные учётные записи: <code>admin / admin123</code>, <code>ivan_intern / ivan123</code></div>
+      </form>
+
+      <form id="apiKeyForm" class="form-stack hidden">
+        <label class="field">
+          <span>Заголовок X-API-Key</span>
+          <input id="apiKeyInput" type="password" placeholder="Введите API-ключ" required />
+        </label>
+        <button class="btn btn-primary btn-full" type="submit">Проверить ключ</button>
+        <div class="form-note">Ключ по умолчанию: <code>secret-internship-api-key-2026</code></div>
+      </form>
+
+      <div id="authError" class="inline-error hidden"></div>
+    </section>
+  </main>
+
+  <!-- 3-колоночное рабочее пространство -->
+  <div id="appSection" class="workspace hidden">
+    <!-- Левая колонка: Реестр -->
+    <aside class="registry-pane">
+      <div class="registry-head">
+        <div class="underline-tabs" role="tablist">
+          <button id="modeTemplatesBtn" class="underline-tab active" type="button">
+            Шаблоны <span id="templatesCount" class="tab-count">0</span>
+          </button>
+          <button id="modeDocumentsBtn" class="underline-tab" type="button">
+            Документы <span id="documentsCount" class="tab-count">0</span>
+          </button>
+        </div>
+
+        <form id="searchForm" class="search-field">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input
+            id="searchInput"
+            type="text"
+            placeholder="Поиск по ID, названию, JSON..."
+            autocomplete="off"
+          />
+          <button id="clearSearchBtn" class="icon-clear hidden" type="button" title="Очистить поиск" aria-label="Очистить">×</button>
+        </form>
+
+        <div id="categoryFilterWrap" class="filter-row">
+          <select id="categorySelect" class="select-control" aria-label="Фильтр по категории">
+            <option value="">Все категории шаблонов</option>
+          </select>
+          <button id="openImportBtn" class="btn btn-secondary btn-full btn-import" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+            <span>Импорт .dotx / .docx</span>
+          </button>
+        </div>
+
+        <div id="searchStatus" class="registry-status"></div>
+      </div>
+
+      <div id="itemsList" class="registry-list">
+        <div class="empty-note">Загрузка реестра...</div>
+      </div>
+    </aside>
+
+    <!-- Центральная колонка: Лист документа / JSON -->
+    <main class="viewer-pane">
+      <div id="cardPlaceholder" class="viewer-empty">
+        <div class="viewer-empty-inner">
+          <svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+          </svg>
+          <h2>Карточка не выбрана</h2>
+          <p>Выберите шаблон или документ в реестре слева для просмотра веб-представления и структуры JSON из базы данных.</p>
+        </div>
+      </div>
+
+      <div id="documentCard" class="viewer-shell hidden">
+        <div class="viewer-toolbar">
+          <div class="toolbar-group">
+            <div class="mode-switch" role="tablist">
+              <button id="viewVisualBtn" class="mode-btn active" type="button">Документ</button>
+              <button id="viewJsonBtn" class="mode-btn" type="button">JSON в БД</button>
+            </div>
+          </div>
+
+          <!-- Инструменты просмотра документа -->
+          <div id="visualTools" class="toolbar-group">
+            <div class="zoom-group" aria-label="Масштаб страницы">
+              <button id="zoomOutBtn" class="tool-btn" type="button" title="Уменьшить">−</button>
+              <span id="zoomLabel" class="zoom-value">100%</span>
+              <button id="zoomInBtn" class="tool-btn" type="button" title="Увеличить">+</button>
+            </div>
+
+            <label class="toggle-check" title="Подсветка Content Controls шаблона Word">
+              <input id="toggleFieldsInput" type="checkbox" checked />
+              <span>Поля шаблона</span>
+            </label>
+
+            <label class="toggle-check" title="Отображение верхних и нижних колонтитулов на страницах A4">
+              <input id="toggleHfInput" type="checkbox" checked />
+              <span>Колонтитулы</span>
+            </label>
+
+            <button id="editToggleBtn" class="tool-btn tool-btn-labeled" type="button" title="Редактировать текст документа и сохранить в БД">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+              </svg>
+              <span>Редактировать</span>
+            </button>
+
+            <div id="editActionGroup" class="edit-actions hidden">
+              <button id="saveEditBtn" class="tool-btn tool-btn-primary" type="button" title="Сохранить изменения в БД (Ctrl+S)">Сохранить</button>
+              <button id="cancelEditBtn" class="tool-btn" type="button">Отмена</button>
+            </div>
+
+            <button id="exportDocxBtn" class="tool-btn tool-btn-labeled" type="button" title="Сформировать и скачать .docx из JSON на сервере (OpenXML)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span>Скачать .docx</span>
+            </button>
+
+            <button id="printBtn" class="tool-btn tool-btn-labeled" type="button" title="Печать или сохранение в PDF">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <polyline points="6 9 6 2 18 2 18 9"></polyline>
+                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+                <rect x="6" y="14" width="12" height="8"></rect>
+              </svg>
+              <span>Печать / PDF</span>
+            </button>
+          </div>
+
+          <!-- Инструменты просмотра JSON -->
+          <div id="jsonTools" class="toolbar-group hidden">
+            <div class="mode-switch mode-switch-sub">
+              <button id="jsonFullBtn" class="mode-btn active" type="button">Полный JSON</button>
+              <button id="jsonDbColsBtn" class="mode-btn" type="button">По колонкам БД</button>
+            </div>
+            <span id="jsonSizeInfo" class="toolbar-meta"></span>
+            <button id="copyJsonBtn" class="tool-btn tool-btn-labeled" type="button">Копировать</button>
+            <button id="downloadJsonBtn" class="tool-btn tool-btn-labeled" type="button">Скачать .json</button>
+          </div>
+        </div>
+
+        <!-- Панель форматирования (видна только в режиме редактирования) -->
+        <div id="formatBar" class="format-bar hidden" role="toolbar" aria-label="Форматирование абзаца">
+          <div class="fmt-group">
+            <select id="fmtStyleSelect" class="fmt-select" title="Стиль абзаца" aria-label="Стиль абзаца">
+              <option value="Normal">Обычный текст</option>
+              <option value="Heading1">Заголовок 1</option>
+              <option value="Heading2">Заголовок 2</option>
+              <option value="Heading3">Заголовок 3</option>
+            </select>
+          </div>
+
+          <div class="fmt-sep"></div>
+
+          <div class="fmt-group" role="group" aria-label="Начертание">
+            <button id="fmtBoldBtn" class="fmt-btn" type="button" title="Жирный (для активного абзаца)"><strong>B</strong></button>
+            <button id="fmtItalicBtn" class="fmt-btn" type="button" title="Курсив (для активного абзаца)"><em>I</em></button>
+          </div>
+
+          <div class="fmt-sep"></div>
+
+          <div class="fmt-group" role="group" aria-label="Выравнивание">
+            <button id="fmtAlignLeftBtn" class="fmt-btn" type="button" data-align="Left" title="По левому краю">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="15" y2="12"/><line x1="3" y1="18" x2="18" y2="18"/></svg>
+            </button>
+            <button id="fmtAlignCenterBtn" class="fmt-btn" type="button" data-align="Center" title="По центру">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="6" y1="12" x2="18" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+            </button>
+            <button id="fmtAlignRightBtn" class="fmt-btn" type="button" data-align="Right" title="По правому краю">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="9" y1="12" x2="21" y2="12"/><line x1="6" y1="18" x2="21" y2="18"/></svg>
+            </button>
+            <button id="fmtAlignJustifyBtn" class="fmt-btn" type="button" data-align="Justify" title="По ширине">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            </button>
+          </div>
+
+          <div class="fmt-sep"></div>
+
+          <div class="fmt-group">
+            <button id="fmtInsertFormulaBtn" class="fmt-btn fmt-btn-text" type="button" title="Вставить математическую формулу (LaTeX)">
+              <span>ƒ(x) Формула</span>
+            </button>
+          </div>
+
+          <span id="fmtHint" class="fmt-hint">Выберите абзац на листе для форматирования</span>
+        </div>
+
+        <!-- Рабочий стол с листами A4 -->
+        <div id="visualView" class="desk-canvas">
+          <div id="editModeBanner" class="edit-banner hidden">
+            <span><strong>Режим редактирования:</strong> кликните по тексту абзаца, ячейки таблицы или колонтитула. Картинки и оформление сохраняются автоматически.</span>
+            <span id="dirtyBadge" class="dirty-badge hidden">Есть несохранённые изменения</span>
+          </div>
+          <div id="pagesHost" class="pages-host"></div>
+        </div>
+
+        <!-- Редактор/инспектор JSON -->
+        <div id="jsonView" class="json-canvas hidden">
+          <div id="jsonFullContainer" class="json-sheet">
+            <pre id="jsonPre" class="json-code"></pre>
+          </div>
+          <div id="jsonColumnsContainer" class="json-columns hidden"></div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Правая колонка: Свойства, поля, проверка, версии и комментарии -->
+    <aside id="inspectorPane" class="inspector-pane">
+      <div id="inspectorEmpty" class="inspector-empty">
+        Свойства документа появятся после выбора записи.
+      </div>
+
+      <div id="inspectorContent" class="inspector-shell hidden">
+        <div class="insp-tabs underline-tabs" role="tablist">
+          <button id="inspTabPassportBtn" class="underline-tab active" type="button">Паспорт</button>
+          <button id="inspTabCheckBtn" class="underline-tab" type="button">Проверка</button>
+          <button id="inspTabHistoryBtn" class="underline-tab" type="button">
+            История <span id="inspCommentsCount" class="tab-count">0</span>
+          </button>
+        </div>
+
+        <!-- Вкладка 1: Паспорт, действия, форма Content Controls, структура -->
+        <div id="inspPanePassport" class="inspector-scroll">
+          <section class="insp-section">
+            <h3 class="insp-heading">Паспорт записи</h3>
+            <div id="inspTitle" class="insp-title"></div>
+            <p id="inspDesc" class="insp-desc"></p>
+            <div id="inspEditFields" class="insp-edit-fields hidden">
+              <label class="field">
+                <span>Название</span>
+                <input id="editTitleInput" type="text" />
+              </label>
+              <label class="field">
+                <span>Описание</span>
+                <textarea id="editDescInput" rows="2"></textarea>
+              </label>
+            </div>
+
+            <div id="inspCategoryRow" class="insp-cat-row hidden">
+              <label class="field">
+                <span>Категория шаблона</span>
+                <select id="inspCategorySelect" class="select-control"></select>
+              </label>
+            </div>
+
+            <div class="insp-actions">
+              <button id="createDocFromTplBtn" class="btn btn-primary btn-sm hidden" type="button">Создать документ</button>
+              <button id="deleteItemBtn" class="btn btn-danger-outline btn-sm" type="button">Удалить</button>
+            </div>
+
+            <dl id="inspMetaList" class="kv-list"></dl>
+          </section>
+
+          <section id="inspCcSection" class="insp-section hidden">
+            <h3 class="insp-heading">Поля шаблона (Content Controls)</h3>
+            <p class="insp-hint">Изменяйте поля ниже — документ на листе A4 обновляется в реальном времени.</p>
+            <div id="inspCcForm" class="cc-form-stack"></div>
+            <div class="cc-form-actions">
+              <button id="ccCreateDocBtn" class="btn btn-primary btn-sm hidden" type="button">Создать документ с полями</button>
+              <button id="ccSaveBtn" class="btn btn-secondary btn-sm" type="button">Сохранить поля</button>
+            </div>
+          </section>
+
+          <section id="inspOutlineSection" class="insp-section hidden">
+            <h3 class="insp-heading">Структура документа</h3>
+            <nav id="inspOutlineList" class="outline-list"></nav>
+          </section>
+
+          <section id="inspPartitionsSection" class="insp-section hidden">
+            <h3 class="insp-heading">Обязательные разделы (ГОСТ)</h3>
+            <ul id="inspPartitionsList" class="partition-list"></ul>
+          </section>
+
+          <section id="inspHfSection" class="insp-section hidden">
+            <h3 class="insp-heading">Колонтитулы</h3>
+            <div id="inspHfList" class="hf-list"></div>
+          </section>
+
+          <section class="insp-section">
+            <h3 class="insp-heading">Состав JSON</h3>
+            <dl id="inspStatsList" class="kv-list"></dl>
+          </section>
+        </div>
+
+        <!-- Вкладка 2: Проверка качества и ПДн -->
+        <div id="inspPaneCheck" class="inspector-scroll hidden">
+          <section class="insp-section">
+            <h3 class="insp-heading">Проверка документа</h3>
+            <p class="insp-hint">Анализирует текст на пустые абзацы, двойные пробелы, длинные предложения и персональные данные (email, телефоны).</p>
+            <button id="runCheckBtn" class="btn btn-primary btn-full btn-sm" type="button">Проверить качество</button>
+            <div id="checkResultsBox" class="check-results hidden"></div>
+          </section>
+        </div>
+
+        <!-- Вкладка 3: История версий и комментарии -->
+        <div id="inspPaneHistory" class="inspector-scroll hidden">
+          <section id="versionsSection" class="insp-section">
+            <h3 class="insp-heading">История версий</h3>
+            <div id="versionsList" class="versions-list"></div>
+          </section>
+
+          <section class="insp-section">
+            <h3 class="insp-heading">Комментарии и замечания</h3>
+            <form id="commentForm" class="comment-form">
+              <textarea id="commentInput" rows="2" placeholder="Добавить замечание или комментарий..." required></textarea>
+              <button id="addCommentBtn" class="btn btn-primary btn-sm btn-full" type="submit">Добавить комментарий</button>
+            </form>
+            <div id="commentsList" class="comments-list"></div>
+          </section>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Модальное окно создания документа из шаблона -->
+  <div id="createDocModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Создать документ из шаблона">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2>Создать документ из шаблона</h2>
+        <button id="closeCreateDocModalBtn" class="icon-close" type="button" aria-label="Закрыть">×</button>
+      </div>
+      <form id="createDocForm" class="modal-body form-stack">
+        <label class="field">
+          <span>Название нового документа</span>
+          <input id="createDocTitleInput" type="text" required />
+        </label>
+        <label class="field">
+          <span>Идентификатор (ID)</span>
+          <input id="createDocIdInput" type="text" placeholder="Сгенерируется автоматически (doc-...)" />
+        </label>
+        <label class="field">
+          <span>Описание / примечание к v1</span>
+          <textarea id="createDocDescInput" rows="2" placeholder="Создан на основе шаблона"></textarea>
+        </label>
+        <div class="storage-note">
+          В таблицу <code>Documents</code> будет сохранён новый документ (<code>v1</code>) со всеми блоками, таблицами, картинками, колонтитулами и заполненными полями шаблона.
+        </div>
+        <div id="createDocError" class="inline-error hidden"></div>
+        <div class="modal-footer">
+          <button id="cancelCreateDocBtn" class="btn btn-secondary" type="button">Отмена</button>
+          <button id="submitCreateDocBtn" class="btn btn-primary" type="submit">Создать документ</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Модальное окно импорта .dotx / .docx в JSON -->
+  <div id="importModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Импорт шаблона Word в JSON">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2>Импорт шаблона (.dotx / .docx) в JSON</h2>
+        <button id="closeImportModalBtn" class="icon-close" type="button" aria-label="Закрыть">×</button>
+      </div>
+      <form id="importForm" class="modal-body form-stack">
+        <div id="dropZone" class="drop-zone">
+          <input id="importFileInput" type="file" accept=".dotx,.docx" required />
+          <div class="drop-zone-text">
+            <strong>Выберите файл .dotx или .docx</strong> либо перетащите его сюда
+          </div>
+          <div id="importFileInfo" class="drop-zone-file muted-file">Файл не выбран</div>
+        </div>
+
+        <label class="field">
+          <span>Название шаблона (необязательно)</span>
+          <input id="importNameInput" type="text" placeholder="Если пусто — возьмётся из документа" />
+        </label>
+
+        <label class="field">
+          <span>Описание (необязательно)</span>
+          <textarea id="importDescInput" rows="2" placeholder="Краткое описание шаблона"></textarea>
+        </label>
+
+        <label class="field">
+          <span>Категория</span>
+          <select id="importCategorySelect" class="select-control">
+            <option value="">Без категории</option>
+          </select>
+        </label>
+
+        <div class="storage-note">
+          Файл разбирается в оперативной памяти сервера (OpenXML). В БД сохраняется <strong>только JSON</strong> — исходный <code>.dotx</code>/<code>.docx</code> на сервере не хранится.
+        </div>
+
+        <div id="importError" class="inline-error hidden"></div>
+
+        <div class="modal-footer">
+          <button id="cancelImportBtn" class="btn btn-secondary" type="button">Отмена</button>
+          <button id="submitImportBtn" class="btn btn-primary" type="submit">Импортировать в JSON</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Уведомление (Toast) -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- Модальное окно увеличения картинки -->
+  <div id="imgLightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Просмотр изображения">
+    <div class="lightbox-backdrop"></div>
+    <div class="lightbox-content">
+      <div class="lightbox-bar">
+        <span id="lightboxCaption" class="lightbox-caption"></span>
+        <button id="lightboxCloseBtn" class="tool-btn" type="button">Закрыть</button>
+      </div>
+      <img id="lightboxImg" class="lightbox-img" alt="" />
+    </div>
+  </div>
+
+  <script src="/js/app.js"></script>
+</body>
+</html>

@@ -53,6 +53,11 @@ namespace WordClient.Core.Models
         public bool Resolved { get; set; } = true;
     }
 
+    public class UpdateTemplateCategoryRequest
+    {
+        public int? CategoryId { get; set; }
+    }
+
     public class UpdateSettingRequest
     {
         public string Value { get; set; } = string.Empty;

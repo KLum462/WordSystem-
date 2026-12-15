@@ -45,51 +45,82 @@ namespace WordServer.Api.Services
 
             if (emptyParagraphs > 0)
             {
-                issues.Add($"Found {emptyParagraphs} empty paragraph(s) in document.");
+                issues.Add($"В документе {DetectedMasculine(emptyParagraphs)} {emptyParagraphs} {Decline(emptyParagraphs, "пустой абзац", "пустых абзаца", "пустых абзацев")}.");
             }
 
             if (words.Length == 0)
             {
-                issues.Add("Document contains no readable words.");
+                issues.Add("Документ не содержит читаемых слов.");
             }
 
             int doubleSpaceCount = Regex.Matches(text, @"[^\r\n] {2,}[^\r\n]").Count;
             if (doubleSpaceCount > 0)
             {
-                issues.Add($"Found {doubleSpaceCount} occurrence(s) of multiple consecutive spaces.");
+                issues.Add($"{DetectedMasculine(doubleSpaceCount, capitalize: true)} {doubleSpaceCount} {Decline(doubleSpaceCount, "случай", "случая", "случаев")} множественных пробелов подряд.");
             }
 
             int trailingSpaceParagraphs = paragraphsList.Count(
                 p => !string.IsNullOrWhiteSpace(p) && (p.EndsWith(" ") || p.EndsWith("\t")));
             if (trailingSpaceParagraphs > 0)
             {
-                issues.Add($"Found {trailingSpaceParagraphs} paragraph(s) with trailing whitespace.");
+                issues.Add($"{DetectedMasculine(trailingSpaceParagraphs, capitalize: true)} {trailingSpaceParagraphs} {Decline(trailingSpaceParagraphs, "абзац", "абзаца", "абзацев")} с лишними пробелами в конце строки.");
             }
 
             var sentences = TextAnalysisHelper.SplitSentences(text);
             int longSentences = sentences.Count(s => TextAnalysisHelper.SplitWords(s).Length > 40);
             if (longSentences > 0)
             {
-                issues.Add($"Found {longSentences} overly long sentence(s) (>40 words) — consider splitting for readability.");
+                issues.Add($"Обнаружено {longSentences} {Decline(longSentences, "слишком длинное предложение", "слишком длинных предложения", "слишком длинных предложений")} (>40 слов) — рекомендуется разбить для удобства чтения.");
             }
 
             int emailCount = TextAnalysisHelper.EmailRegex.Matches(text).Count;
             int phoneCount = TextAnalysisHelper.PhoneRegex.Matches(text).Count;
             if (emailCount > 0 || phoneCount > 0)
             {
-                issues.Add($"Potential PII detected ({emailCount} email(s), {phoneCount} phone(s)) — consider running '{AnonymizeOperation.OperationName}' before external sharing.");
+                issues.Add($"Обнаружены возможные персональные данные ({emailCount} {Decline(emailCount, "адрес эл. почты", "адреса эл. почты", "адресов эл. почты")}, {phoneCount} {Decline(phoneCount, "телефон", "телефона", "телефонов")}) — рекомендуется выполнить обезличивание перед внешней передачей.");
             }
+
+            int tableCount = request.TableCount ?? 0;
 
             return new DocumentCheckResult
             {
                 WordCount = words.Length,
                 ParagraphCount = paragraphsList.Count,
                 EmptyParagraphCount = emptyParagraphs,
-                TableCount = request.TableCount ?? 0,
+                TableCount = tableCount,
                 CharacterCount = text.Length,
                 Issues = issues,
-                Summary = $"Document inspection complete: {words.Length} words, {paragraphsList.Count} paragraphs ({emptyParagraphs} empty), {request.TableCount ?? 0} tables, {issues.Count} issue(s)."
+                Summary = $"Проверка документа завершена: {words.Length} {Decline(words.Length, "слово", "слова", "слов")}, {paragraphsList.Count} {Decline(paragraphsList.Count, "абзац", "абзаца", "абзацев")} (пустых: {emptyParagraphs}), {tableCount} {Decline(tableCount, "таблица", "таблицы", "таблиц")}, {issues.Count} {Decline(issues.Count, "замечание", "замечания", "замечаний")}."
             };
+        }
+
+        private static string Decline(int count, string one, string few, string many)
+        {
+            int abs = Math.Abs(count);
+            int mod100 = abs % 100;
+            if (mod100 >= 11 && mod100 <= 14)
+            {
+                return many;
+            }
+
+            return (abs % 10) switch
+            {
+                1 => one,
+                2 or 3 or 4 => few,
+                _ => many
+            };
+        }
+
+        private static string DetectedMasculine(int count, bool capitalize = false)
+        {
+            int abs = Math.Abs(count);
+            bool isSingular = abs % 10 == 1 && abs % 100 != 11;
+            if (capitalize)
+            {
+                return isSingular ? "Обнаружен" : "Обнаружено";
+            }
+
+            return isSingular ? "обнаружен" : "обнаружено";
         }
     }
 }

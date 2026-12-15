@@ -6,9 +6,9 @@
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Поддерживается-336791.svg)](https://www.postgresql.org/)
 [![SQL Server 2022](https://img.shields.io/badge/SQL%20Server-Поддерживается-red.svg)](https://www.microsoft.com/sql-server/)
 [![EF Core 8](https://img.shields.io/badge/EF%20Core-8.0.13-green.svg)](https://learn.microsoft.com/ef/core/)
-[![Tests](https://img.shields.io/badge/Интеграционные%20тесты-43%2F43%20пройдено%20(87.5%25%20покрытие)-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Интеграционные%20тесты-60%2F60%20пройдено-brightgreen.svg)]()
 
-Полная реализация **учебного задания на стажировку C#-разработчика**. Репозиторий содержит серверную часть на **ASP.NET Core 8** с **Entity Framework Core 8** (по умолчанию используется **SQLite**, также поддерживаются **PostgreSQL** и **SQL Server**), надстройку для **Microsoft Word 2016 VSTO/COM** (`.NET Framework 4.8`, `x86`) и интерактивный десктопный тестовый клиент на WinForms с использованием Microsoft Word COM Interop.
+Полная реализация **учебного задания на стажировку C#-разработчика**. Репозиторий содержит серверную часть на **ASP.NET Core 8** с **Entity Framework Core 8** (по умолчанию используется **SQLite**, также поддерживаются **PostgreSQL** и **SQL Server**), встроенную **веб-карточку документа** (`http://localhost:5000/`) для просмотра, поиска, редактирования JSON в БД и импорта `.dotx`/`.docx` в JSON, надстройку для **Microsoft Word 2016 VSTO/COM** (`.NET Framework 4.8`, `x86`) и интерактивный десктопный тестовый клиент на WinForms с использованием Microsoft Word COM Interop.
 
 ---
 
@@ -37,7 +37,8 @@
 - Защищённое взаимодействие с авторизацией по API-ключу (заголовок `X-API-Key`).
 - Динамическое формирование документов `.docx` напрямую по структурированному JSON с сервера (`Heading1`, `Normal`, таблицы, шрифты и размеры).
 - Двусторонняя обработка выделенного текста и всего документа (верхний/нижний регистр, реверс, подсчёт слов, нормализация, анонимизация и др.) с автоматической вставкой результата обратно в Word.
-- Полный набор CRUD-операций для шаблонов документов с сохранением в БД через EF Core 8.
+- Полный набор CRUD-операций для шаблонов документов с сохранением в БД через EF Core 8 (на сервере хранится **только JSON**, сформированный из `.dotx`/`.docx`, без хранения исходных `.dotx`-файлов).
+- Встроенная **веб-карточка документа** (`http://localhost:5000/`): 3-колоночный интерфейс СЭД с авторизацией, живым поиском по JSON в БД, фильтром категорий, многостраничным рендерингом листов A4 с колонтитулами и встроенными картинками, просмотром JSON по колонкам БД, **редактированием текста прямо в браузере** (`PUT`) и **веб-импортом `.dotx`/`.docx`** (`POST /api/templates/import`).
 - Строгий контроль ограничения на размер файлов и запросов (до **100 МБ** с возвратом `413 Payload Too Large`).
 - Корректное освобождение COM-объектов без зависших фоновых процессов `WINWORD.EXE`.
 
@@ -50,15 +51,20 @@
 ```text
 WordSystem/
 │
-├── WordServer.Api/             # ASP.NET Core 8 Web API
+├── WordServer.Api/             # ASP.NET Core 8 Web API + Веб-карточка документа
+│   ├── App_Data/templates/     # Только JSON-представления шаблонов (без .dotx)
+│   ├── App_Data/documents/     # JSON-представления документов
 │   ├── App_Data/uploads/       # Хранилище загруженных .docx-файлов (лимит 100 МБ / HTTP 413)
-│   ├── Controllers/            # Health, Auth, Documents, Text, Templates, Management
+│   ├── wwwroot/                # Веб-карточка документа (index.html, css/app.css, js/app.js)
+│   ├── Controllers/            # Тонкие контроллеры: Health, Auth, Documents, Text, Templates, Management
 │   ├── Data/                   # AppDbContext, Entities, DbInitializer
 │   ├── Migrations/             # Миграции схемы EF Core 8
 │   ├── Middleware/             # ApiKeyMiddleware, ExceptionMiddleware
-│   ├── Services/               # TextProcessingService
-│   ├── appsettings.json        # DatabaseProvider (Sqlite/Postgres/SqlServer), Storage, Auth
-│   └── Program.cs              # Логирование запросов и файлов (Serilog), Swagger, Kestrel (100 МБ)
+│   ├── Services/               # IDocumentService/DocumentService, ITemplateService/TemplateService, ServiceResult, TextProcessingService, JsonFileStorageService, PasswordHasher
+│   ├── appsettings.json        # DatabaseProvider (Sqlite/Postgres/SqlServer), Storage:MirrorJsonToDisk, Auth
+│   └── Program.cs              # Логирование (Serilog), DI-сервисы, статика wwwroot, Swagger, Kestrel (100 МБ)
+├── Dockerfile                  # Многоэтапная сборка WordServer.Api (.NET 8 SDK -> ASP.NET Core 8 runtime)
+├── docker-compose.yml          # Запуск WordServer.Api + PostgreSQL 16 одной командой (`MirrorJsonToDisk=false`)
 │
 ├── WordClient.Core/            # Общая библиотека (net8.0 и net48)
 │   ├── Configuration/          # ClientConfig (чтение dll.config / App.config)
@@ -157,13 +163,22 @@ dotnet ef database update --project WordServer.Api/WordServer.Api.csproj --start
 
 ## 6. Настройка и запуск сервера
 
-### Запуск сервера:
+### Запуск сервера локально:
 ```powershell
 dotnet run --project WordServer.Api/WordServer.Api.csproj --urls "http://localhost:5000"
 ```
 
+### Запуск в Docker Compose (`WordServer.Api` + `PostgreSQL 16`):
+```powershell
+docker compose up --build
+```
+В `docker-compose.yml` автоматически поднимается PostgreSQL 16, настраивается `DatabaseProvider=Postgres` и отключается дублирование JSON на диск (`Storage__MirrorJsonToDisk=false`) — все документы и шаблоны хранятся строго в БД PostgreSQL, а веб-карточка открывается на `http://localhost:5000/`.
+
+> **Опциональное зеркалирование JSON на диск:** параметр `"Storage": { "MirrorJsonToDisk": true }` в `appsettings.json` управляет дублированием JSON-файлов в `App_Data/templates` и `App_Data/documents`. При `false` единственным хранилищем является БД.
+
 После запуска доступны:
-- Базовый адрес API: `http://localhost:5000`
+- Веб-карточка документа (просмотр, поиск по JSON в БД, редактирование текста, импорт `.dotx`/`.docx`): `http://localhost:5000/`
+- Базовый адрес API: `http://localhost:5000/api`
 - Документация Swagger UI: `http://localhost:5000/swagger`
 - Проверка работоспособности: `http://localhost:5000/api/health`
 - Ежедневные файлы логов сервера: `WordServer.Api/bin/Debug/net8.0/logs/server-YYYYMMDD.log`
@@ -184,10 +199,13 @@ dotnet run --project WordServer.Api/WordServer.Api.csproj --urls "http://localho
 |---|---|---|---|
 | `GET` | `/api/health` | Нет | Проверка состояния сервера и подключения к БД |
 | `POST` | `/api/auth/validate` | Да | Проверка API-ключа по таблице `Users`, возврат пользователя и роли |
-| `GET` | `/api/documents` | Да | Список всех документов с автором и версией |
+| `GET` | `/api/documents` | Да | Список документов (поддерживается поиск по JSON `?search=`) |
 | `GET` | `/api/documents/{id}` | Да | Получение JSON документа (`doc-001`) |
 | `POST` | `/api/documents` | Да | Создание документа, метаданных и версии v1 в `DocumentVersions` |
-| `PUT` | `/api/documents/{id}` | Да | Обновление документа и создание следующей версии в `DocumentVersions` |
+| `PUT` | `/api/documents/{id}` | Да | Обновление документа (в т.ч. из веб-карточки) и создание следующей версии в `DocumentVersions` |
+| `DELETE` | `/api/documents/{id}` | Да | Удаление документа из БД и синхронизированного JSON |
+| `GET` | `/api/documents/{id}/export-docx` | Да | Экспорт документа из JSON в готовый `.docx` на сервере через OpenXML (без Word) |
+| `POST` | `/api/documents/{id}/versions/{v}/restore` | Да | Восстановление содержимого документа из исторической версии `v` |
 | `GET` | `/api/text/operations` | Да | Список всех 12 поддерживаемых операций обработки текста |
 | `POST` | `/api/text/process` | Да | Обработка текста (`uppercase`, `normalize`, `anonymize`, `extract_entities`, `summarize`, `stats` и др.) и запись в `ProcessingHistory` |
 | `POST` | `/api/documents/process` | Да | Обработка текста всего документа (лимит 100 МБ → `413`) и запись в `ProcessingHistory` |
@@ -195,10 +213,13 @@ dotnet run --project WordServer.Api/WordServer.Api.csproj --urls "http://localho
 | `GET` | `/api/documents/uploads` | Да | Список загруженных `.docx`-файлов в `App_Data/uploads` |
 | `GET` | `/api/documents/uploads/{fileName}` | Да | Скачивание загруженного `.docx`-файла из `App_Data/uploads` |
 | `POST` | `/api/documents/check` | Да | Проверка качества и персональных данных (пустые абзацы, двойные пробелы, длинные предложения, email/телефоны) |
-| `GET` | `/api/templates` | Да | Список шаблонов (поддерживается фильтр `?categoryId=`) |
+| `GET` | `/api/templates` | Да | Список шаблонов (поддерживаются `?categoryId=` и поиск по JSON в БД `?search=`) |
 | `GET` | `/api/templates/{id}` | Да | Получение шаблона по ID (также `/api/template/{id}`) |
 | `POST` | `/api/templates` | Да | Создание нового шаблона с опциональной категорией `categoryId` |
-| `PUT` | `/api/templates/{id}` | Да | Обновление шаблона по ID |
+| `POST` | `/api/templates/import` | Да | Импорт `.dotx`/`.docx` в памяти (OpenXML) с сохранением в БД только JSON |
+| `PUT` | `/api/templates/{id}` | Да | Обновление шаблона по ID (в т.ч. сохранение правок из веб-карточки) |
+| `PATCH` | `/api/templates/{id}/category` | Да | Смена или сброс категории шаблона |
+| `GET` | `/api/templates/{id}/export-docx` | Да | Экспорт шаблона из JSON в готовый `.docx` на сервере через OpenXML (без Word) |
 | `DELETE` | `/api/templates/{id}` | Да | Удаление шаблона по ID |
 | `GET/POST/PATCH` | `/api/management/users` | Да | Управление пользователями API и статусом активности (`/{id}/status`) |
 | `GET/POST` | `/api/management/categories` | Да | Управление категориями шаблонов |
@@ -347,16 +368,17 @@ dotnet test WordServer.Tests/WordServer.Tests.csproj --collect:"XPlat Code Cover
 ```
 
 ### Состав тестового набора:
-- **Всего тестов:** 43 пройдено (0 упавших, 0 пропущенных)
+- **Всего тестов:** 60 пройдено (0 упавших, 0 пропущенных)
 - **Проверяемые сценарии:**
   - Проверка работоспособности (`/api/health`)
-  - Авторизация по API-ключу (активные пользователи БД, роли, деактивация, неверный и отсутствующий ключ)
-  - Получение документов (`doc-001` по схеме ТЗ), создание, версионирование и ответ `404`
-  - Обработка текста (`uppercase`, `lowercase`, `reverse`, `word_count`, `trim`, `capitalize`, `normalize`, `anonymize`, `extract_entities`, `summarize`, `stats`)
+  - Авторизация по API-ключу и логину/паролю (активные пользователи БД, PBKDF2, смена пароля, роли, деактивация)
+  - Получение документов (`doc-001` по схеме ТЗ), создание, редактирование из веба с версионированием, поиск по JSON в БД и ответ `404`
+  - Обработка текста (`uppercase`, `lowercase`, `reverse`, `word_count`, `trim`, `capitalize`, `normalize`, `anonymize`, `extract_entities`, `summarize`, `stats`, `title_case`)
   - Обработка всего документа, статистика абзацев и проверка лимита `413 Payload Too Large`
   - Загрузка `.docx`-файлов в `App_Data/uploads` (`POST /api/documents/upload`), список, скачивание, проверка расширения (`400`) и превышения лимита (`413`)
   - Проверка документа (пустые абзацы, двойные пробелы, обнаружение персональных данных)
-  - Полный CRUD-цикл для шаблонов по маршрутам `/api/templates` и `/api/template/{id}`
+  - Полный CRUD-цикл для шаблонов по маршрутам `/api/templates` и `/api/template/{id}`, поиск по JSON в БД (`?search=`), импорт `.dotx` в памяти без сохранения `.dotx` на сервере, сохранение картинок и колонтитулов при веб-редактировании (`PUT`) и парсинг Flat OPC XML (`WordOpenXML`)
+  - Веб-карточка документа (`GET /` без ключа при сохранении защиты `/api/*`, наличие элементов редактирования, колонтитулов и импорта)
   - Обработка битого JSON (`400`) и глобальный `ExceptionMiddleware` (`400`, `413`, `500`)
   - Административные эндпоинты (пользователи, категории, комментарии, настройки, история обработки)
   - Чтение конфигурации клиента из `.config`-файла надстройки и клиентская проверка лимита 100 МБ

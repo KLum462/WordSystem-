@@ -1,0 +1,45 @@
+{
+  "id": "doc-001",
+  "title": "Report",
+  "metadata": {
+    "author": "Ivan",
+    "createdAt": "2026-10-07T10:00:00Z",
+    "description": "Official quarterly report",
+    "version": 1
+  },
+  "content": {
+    "paragraphs": [
+      {
+        "style": "Heading1",
+        "text": "Heading"
+      },
+      {
+        "style": "Normal",
+        "text": "First paragraph"
+      },
+      {
+        "style": "Normal",
+        "text": "Second paragraph"
+      }
+    ],
+    "tables": [
+      {
+        "name": "Table1",
+        "rows": [
+          [
+            "Column1",
+            "Column2"
+          ],
+          [
+            "Value1",
+            "Value2"
+          ]
+        ]
+      }
+    ]
+  },
+  "settings": {
+    "font": "Times New Roman",
+    "fontSize": 12
+  }
+}

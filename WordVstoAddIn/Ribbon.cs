@@ -566,6 +566,7 @@ namespace WordVstoAddIn
                 int stylesCount = saved.Settings.Styles?.Count ?? 0;
                 MessageBox.Show(
                     $"Шаблон «{saved.Name}» (ID: {saved.Id}) успешно сохранён!\r\n" +
+                    $"JSON на сервере: App_Data/templates/{saved.Id}.json\r\n" +
                     $"Блоков: {blocksCount}, абзацев: {saved.Content.Paragraphs.Count}, таблиц: {saved.Content.Tables.Count}, стилей: {stylesCount}.{jsonExportNote}",
                     "Шаблон сохранён",
                     MessageBoxButtons.OK,

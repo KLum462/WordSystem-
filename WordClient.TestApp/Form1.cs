@@ -493,6 +493,7 @@ namespace WordClient.TestApp
                 int stylesCount = saved.Settings.Styles?.Count ?? 0;
                 MessageBox.Show(
                     $"Шаблон «{saved.Name}» (ID: {saved.Id}) успешно сохранён!\r\n" +
+                    $"JSON на сервере: App_Data/templates/{saved.Id}.json\r\n" +
                     $"Блоков: {blocksCount}, абзацев: {saved.Content.Paragraphs.Count}, таблиц: {saved.Content.Tables.Count}, стилей: {stylesCount}.",
                     "Готово",
                     MessageBoxButtons.OK,
@@ -524,8 +525,9 @@ namespace WordClient.TestApp
                 int stylesCount = saved.Settings.Styles?.Count ?? 0;
                 var askExport = MessageBox.Show(
                     $"Файл «{System.IO.Path.GetFileName(openDlg.FileName)}» преобразован в JSON-шаблон «{saved.Name}» (ID: {saved.Id})!\r\n" +
+                    $"JSON сохранён на сервере: App_Data/templates/{saved.Id}.json\r\n" +
                     $"Блоков: {blocksCount}, абзацев: {saved.Content.Paragraphs.Count}, таблиц: {saved.Content.Tables.Count}, стилей: {stylesCount}.\r\n\r\n" +
-                    "Сохранить сформированный JSON-шаблон на диск для просмотра?",
+                    "Сохранить локальную копию JSON-шаблона на диск?",
                     "Шаблон импортирован",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Information);

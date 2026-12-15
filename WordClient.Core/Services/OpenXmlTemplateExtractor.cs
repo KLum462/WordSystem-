@@ -26,6 +26,9 @@ namespace WordClient.Core.Services
         private static readonly XNamespace A = "http://schemas.openxmlformats.org/drawingml/2006/main";
         private static readonly XNamespace Pic = "http://schemas.openxmlformats.org/drawingml/2006/picture";
         private static readonly XNamespace Mc = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+        private static readonly XNamespace Vml = "urn:schemas-microsoft-com:vml";
+        private static readonly XNamespace M = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+        private static readonly XNamespace Pkg = "http://schemas.microsoft.com/office/2006/xmlPackage";
         private static readonly XNamespace Dc = "http://purl.org/dc/elements/1.1/";
         private static readonly XNamespace DcTerms = "http://purl.org/dc/terms/";
 
@@ -73,6 +76,59 @@ namespace WordClient.Core.Services
 
             using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             return ExtractDocumentFromStream(stream, Path.GetFileName(filePath), overrideId, overrideTitle);
+        }
+
+        /// <summary>
+        /// Converts a Flat OPC XML package (such as Microsoft Word COM's Document.WordOpenXML)
+        /// into an in-memory OpenXML ZIP archive and extracts the full lossless DocumentDto
+        /// including embedded images, headers/footers, styles, and tables — even for unsaved documents.
+        /// </summary>
+        public static DocumentDto ExtractDocumentFromFlatOpcXml(
+            string flatOpcXml,
+            string? sourceFileName = null,
+            string? overrideId = null,
+            string? overrideTitle = null)
+        {
+            if (string.IsNullOrWhiteSpace(flatOpcXml))
+            {
+                throw new ArgumentException("Flat OPC XML cannot be empty.", nameof(flatOpcXml));
+            }
+
+            var pkgDoc = XDocument.Parse(flatOpcXml);
+            var root = pkgDoc.Root ?? throw new InvalidDataException("Invalid Flat OPC XML: missing root element.");
+
+            using var zipStream = new MemoryStream();
+            using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                foreach (var part in root.Elements(Pkg + "part"))
+                {
+                    var partName = ((string?)part.Attribute(Pkg + "name") ?? string.Empty).TrimStart('/');
+                    if (string.IsNullOrWhiteSpace(partName)) continue;
+
+                    var xmlData = part.Element(Pkg + "xmlData");
+                    var binaryData = part.Element(Pkg + "binaryData");
+
+                    if (xmlData != null && xmlData.Elements().Any())
+                    {
+                        var entry = archive.CreateEntry(partName, CompressionLevel.Fastest);
+                        using var es = entry.Open();
+                        using var sw = new StreamWriter(es, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                        var innerDoc = new XDocument(new XDeclaration("1.0", "utf-8", "yes"), xmlData.Elements().First());
+                        innerDoc.Save(sw);
+                    }
+                    else if (binaryData != null && !string.IsNullOrWhiteSpace(binaryData.Value))
+                    {
+                        var cleanedBase64 = Regex.Replace(binaryData.Value, @"\s+", string.Empty);
+                        var bytes = Convert.FromBase64String(cleanedBase64);
+                        var entry = archive.CreateEntry(partName, CompressionLevel.Fastest);
+                        using var es = entry.Open();
+                        es.Write(bytes, 0, bytes.Length);
+                    }
+                }
+            }
+
+            zipStream.Position = 0;
+            return ExtractDocumentFromStream(zipStream, sourceFileName, overrideId, overrideTitle);
         }
 
         public static TemplateDto ExtractTemplateFromFile(string filePath, string? overrideId = null, string? overrideName = null, string? description = null, int? categoryId = null)
@@ -495,14 +551,15 @@ namespace WordClient.Core.Services
 
             bool hasImage = runs.Any(r => r.Image != null);
             bool hasField = runs.Any(r => !string.IsNullOrWhiteSpace(r.FieldCode));
-            bool isEmpty = string.IsNullOrWhiteSpace(fullText) && !hasImage && !hasField;
+            bool hasMath = runs.Any(r => !string.IsNullOrWhiteSpace(r.MathLatex));
+            bool isEmpty = string.IsNullOrWhiteSpace(fullText) && !hasImage && !hasField && !hasMath;
 
-            // Keep Runs only when there is meaningful inline formatting, images, fields, or multiple styled segments
+            // Keep Runs only when there is meaningful inline formatting, images, math, fields, or multiple styled segments
             bool hasRichRuns = runs.Any(r =>
                 r.Bold.HasValue || r.Italic.HasValue || r.Underline.HasValue || r.AllCaps.HasValue
                 || r.FontSize.HasValue || !string.IsNullOrWhiteSpace(r.FontName)
                 || !string.IsNullOrWhiteSpace(r.ColorHex) || r.LetterSpacingPt.HasValue
-                || !string.IsNullOrWhiteSpace(r.FieldCode) || r.Image != null);
+                || !string.IsNullOrWhiteSpace(r.FieldCode) || !string.IsNullOrWhiteSpace(r.MathLatex) || r.Image != null);
 
             return new ParagraphDto
             {
@@ -533,6 +590,43 @@ namespace WordClient.Core.Services
 
             foreach (var node in EnumerateParagraphContentNodes(pElem))
             {
+                if (node.Name == M + "oMathPara" || node.Name == M + "oMath")
+                {
+                    bool isDisplay = node.Name == M + "oMathPara";
+                    var mathNodes = isDisplay
+                        ? node.Elements(M + "oMath").ToList()
+                        : new List<XElement> { node };
+
+                    foreach (var oMath in mathNodes)
+                    {
+                        var latex = ConvertOmmlToLatex(oMath).Trim();
+                        var plain = NormalizeMathUnicode(string.Concat(oMath.Descendants(M + "t").Select(t => t.Value))).Trim();
+                        if (!string.IsNullOrWhiteSpace(latex) || !string.IsNullOrWhiteSpace(plain))
+                        {
+                            rawRuns.Add(new TextRunDto
+                            {
+                                Text = string.IsNullOrWhiteSpace(plain) ? latex : plain,
+                                MathLatex = string.IsNullOrWhiteSpace(latex) ? plain : latex,
+                                MathDisplay = isDisplay ? true : null
+                            });
+                        }
+                    }
+                    continue;
+                }
+
+                if (node.Name == W + "fldSimple")
+                {
+                    var instr = ((string?)node.Attribute(W + "instr") ?? string.Empty).Trim();
+                    if (!string.IsNullOrWhiteSpace(instr))
+                    {
+                        var firstInnerRun = node.Element(W + "r");
+                        var fieldRun = CloneRunStyle(ParseRunProperties(firstInnerRun?.Element(W + "rPr")));
+                        fieldRun.FieldCode = instr;
+                        rawRuns.Add(fieldRun);
+                    }
+                    continue;
+                }
+
                 if (node.Name != W + "r") continue;
 
                 var rPr = node.Element(W + "rPr");
@@ -608,6 +702,14 @@ namespace WordClient.Core.Services
                             rawRuns.Add(new TextRunDto { Image = img });
                         }
                     }
+                    else if (child.Name == W + "pict")
+                    {
+                        var img = ExtractImageFromPict(child, rels, archive);
+                        if (img != null)
+                        {
+                            rawRuns.Add(new TextRunDto { Image = img });
+                        }
+                    }
                 }
             }
 
@@ -619,7 +721,10 @@ namespace WordClient.Core.Services
             foreach (var child in parent.Elements())
             {
                 if (child.Name == W + "pPr") continue;
-                if (child.Name == W + "r")
+                if (child.Name == W + "r"
+                    || child.Name == W + "fldSimple"
+                    || child.Name == M + "oMath"
+                    || child.Name == M + "oMathPara")
                 {
                     yield return child;
                 }
@@ -639,11 +744,13 @@ namespace WordClient.Core.Services
                 }
                 else if (child.Name == Mc + "AlternateContent")
                 {
-                    // Take only mc:Choice to avoid duplicating mc:Fallback text/drawings
+                    // Take mc:Choice when present; fall back to mc:Fallback if Choice has no renderable content
                     var choice = child.Element(Mc + "Choice");
-                    if (choice != null)
+                    var fallback = child.Element(Mc + "Fallback");
+                    var branch = choice ?? fallback;
+                    if (branch != null)
                     {
-                        foreach (var inner in EnumerateParagraphContentNodes(choice))
+                        foreach (var inner in EnumerateParagraphContentNodes(branch))
                             yield return inner;
                     }
                 }
@@ -653,7 +760,7 @@ namespace WordClient.Core.Services
         private static EmbeddedImageDto? ExtractImageFromDrawing(XElement drawingElem, Dictionary<string, string> rels, ZipArchive archive)
         {
             var blip = drawingElem.Descendants(A + "blip").FirstOrDefault();
-            var embedId = (string?)blip?.Attribute(R + "embed");
+            var embedId = (string?)blip?.Attribute(R + "embed") ?? (string?)blip?.Attribute(R + "link");
             if (string.IsNullOrWhiteSpace(embedId) || !rels.TryGetValue(embedId!, out var target))
                 return null;
 
@@ -678,22 +785,79 @@ namespace WordClient.Core.Services
                         ?? drawingElem.Descendants(Wp + "docPr").FirstOrDefault();
             var name = (string?)cNvPr?.Attribute("name") ?? Path.GetFileName(entryPath);
 
-            var ext = Path.GetExtension(entryPath).ToLowerInvariant();
-            string contentType = ext switch
+            return new EmbeddedImageDto
             {
-                ".png" => "image/png",
-                ".gif" => "image/gif",
-                ".bmp" => "image/bmp",
-                _ => "image/jpeg"
+                Name = name,
+                ContentType = ResolveImageContentType(entryPath),
+                Base64Data = Convert.ToBase64String(bytes),
+                WidthPt = widthPt,
+                HeightPt = heightPt
             };
+        }
+
+        private static EmbeddedImageDto? ExtractImageFromPict(XElement pictElem, Dictionary<string, string> rels, ZipArchive archive)
+        {
+            var imageData = pictElem.Descendants(Vml + "imagedata").FirstOrDefault();
+            var relId = (string?)imageData?.Attribute(R + "id") ?? (string?)imageData?.Attribute(R + "embed");
+            if (string.IsNullOrWhiteSpace(relId) || !rels.TryGetValue(relId!, out var target))
+                return null;
+
+            var entryPath = NormalizeWordTargetPath(target);
+            var entry = archive.GetEntry(entryPath);
+            if (entry == null) return null;
+
+            byte[] bytes;
+            using (var es = entry.Open())
+            using (var ms = new MemoryStream())
+            {
+                es.CopyTo(ms);
+                bytes = ms.ToArray();
+            }
+
+            var shapeStyle = (string?)pictElem.Descendants(Vml + "shape").FirstOrDefault()?.Attribute("style") ?? string.Empty;
+            double? widthPt = ParseCssPtFromStyle(shapeStyle, "width");
+            double? heightPt = ParseCssPtFromStyle(shapeStyle, "height");
+            var name = (string?)imageData?.Attribute("title") ?? Path.GetFileName(entryPath);
 
             return new EmbeddedImageDto
             {
                 Name = name,
-                ContentType = contentType,
+                ContentType = ResolveImageContentType(entryPath),
                 Base64Data = Convert.ToBase64String(bytes),
                 WidthPt = widthPt,
                 HeightPt = heightPt
+            };
+        }
+
+        private static string ResolveImageContentType(string entryPath)
+        {
+            var ext = Path.GetExtension(entryPath).ToLowerInvariant();
+            return ext switch
+            {
+                ".png" => "image/png",
+                ".gif" => "image/gif",
+                ".bmp" => "image/bmp",
+                ".svg" => "image/svg+xml",
+                ".webp" => "image/webp",
+                _ => "image/jpeg"
+            };
+        }
+
+        private static double? ParseCssPtFromStyle(string style, string propName)
+        {
+            if (string.IsNullOrWhiteSpace(style)) return null;
+            var m = Regex.Match(style, $@"(?:^|;)\s*{propName}\s*:\s*([\d.]+)\s*(pt|in|cm|mm|px)", RegexOptions.IgnoreCase);
+            if (!m.Success || !double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
+                return null;
+
+            return m.Groups[2].Value.ToLowerInvariant() switch
+            {
+                "pt" => Math.Round(val, 2),
+                "in" => Math.Round(val * 72.0, 2),
+                "cm" => Math.Round(val * 72.0 / 2.54, 2),
+                "mm" => Math.Round(val * 72.0 / 25.4, 2),
+                "px" => Math.Round(val * 0.75, 2),
+                _ => null
             };
         }
 
@@ -972,6 +1136,13 @@ namespace WordClient.Core.Services
             var xml = LoadXmlEntry(archive, entryPath);
             if (xml?.Root == null) return null;
 
+            // Load relationships specific to this header/footer part (e.g. word/_rels/header1.xml.rels)
+            // so images embedded inside headers/footers resolve properly.
+            var partFileName = Path.GetFileName(entryPath);
+            var partRelsPath = $"word/_rels/{partFileName}.rels";
+            var partRels = ParseRelationships(LoadXmlEntry(archive, partRelsPath));
+            var effectiveRels = partRels.Count > 0 ? partRels : rels;
+
             var hfBlocks = new List<DocumentBlockDto>();
             bool showPageNum = false;
             string? pageNumAlign = null;
@@ -982,14 +1153,14 @@ namespace WordClient.Core.Services
                 if (child.Name == W + "tbl")
                 {
                     tblIdx++;
-                    var tbl = ParseTable(child, $"HeaderFooterTable{tblIdx}", stylesById, numberingMap, rels, archive, usedStyleIds);
+                    var tbl = ParseTable(child, $"HeaderFooterTable{tblIdx}", stylesById, numberingMap, effectiveRels, archive, usedStyleIds);
                     hfBlocks.Add(new DocumentBlockDto { Type = "table", Table = tbl });
                 }
                 else if (child.Name == W + "p" || child.Name == W + "sdt")
                 {
                     foreach (var (pElem, sdtInfo) in UnwrapParagraphAndSdt(child))
                     {
-                        var para = ParseParagraph(pElem, sdtInfo, stylesById, numberingMap, rels, archive, usedStyleIds);
+                        var para = ParseParagraph(pElem, sdtInfo, stylesById, numberingMap, effectiveRels, archive, usedStyleIds);
                         bool hasPageField = para.Runs?.Any(r =>
                             !string.IsNullOrWhiteSpace(r.FieldCode)
                             && r.FieldCode!.IndexOf("PAGE", StringComparison.OrdinalIgnoreCase) >= 0) == true;
@@ -1412,6 +1583,7 @@ namespace WordClient.Core.Services
         {
             if (a.Image != null || b.Image != null) return false;
             if (!string.IsNullOrWhiteSpace(a.FieldCode) || !string.IsNullOrWhiteSpace(b.FieldCode)) return false;
+            if (!string.IsNullOrWhiteSpace(a.MathLatex) || !string.IsNullOrWhiteSpace(b.MathLatex)) return false;
 
             return string.Equals(a.FontName, b.FontName, StringComparison.OrdinalIgnoreCase)
                 && a.FontSize == b.FontSize
@@ -1530,7 +1702,229 @@ namespace WordClient.Core.Services
         private static bool HasEmbeddedImage(XElement pElem)
         {
             return EnumerateParagraphContentNodes(pElem)
-                .Any(r => r.Descendants(A + "blip").Any());
+                .Any(r => r.Descendants(A + "blip").Any() || r.Descendants(Vml + "imagedata").Any());
+        }
+
+        /// <summary>
+        /// Converts an Office Math Markup Language (OMML, m:oMath) element into clean LaTeX
+        /// supporting fractions, subscripts/superscripts, roots, delimiters, functions, n-ary operators,
+        /// accents, bars, and matrices.
+        /// </summary>
+        public static string ConvertOmmlToLatex(XElement elem)
+        {
+            if (elem == null) return string.Empty;
+
+            if (elem.Name == M + "oMathPara" || elem.Name == M + "oMath" || elem.Name == M + "e" || elem.Name == M + "box"
+                || elem.Name == M + "num" || elem.Name == M + "den" || elem.Name == M + "sub" || elem.Name == M + "sup"
+                || elem.Name == M + "deg" || elem.Name == M + "fName" || elem.Name == M + "lim")
+            {
+                return string.Concat(elem.Elements().Select(ConvertOmmlToLatex));
+            }
+
+            if (elem.Name == M + "r")
+            {
+                var raw = string.Concat(elem.Elements(M + "t").Select(t => t.Value));
+                return NormalizeMathUnicode(raw);
+            }
+
+            if (elem.Name == M + "f")
+            {
+                var fType = (string?)elem.Element(M + "fPr")?.Element(M + "type")?.Attribute(M + "val");
+                var num = ConvertOmmlToLatex(elem.Element(M + "num")!).Trim();
+                var den = ConvertOmmlToLatex(elem.Element(M + "den")!).Trim();
+                if (string.Equals(fType, "lin", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(fType, "skw", StringComparison.OrdinalIgnoreCase))
+                {
+                    return $"({num})/({den})";
+                }
+                return $"\\frac{{{num}}}{{{den}}}";
+            }
+
+            if (elem.Name == M + "sSub")
+            {
+                var basePart = ConvertOmmlToLatex(elem.Element(M + "e")!).Trim();
+                var subPart = ConvertOmmlToLatex(elem.Element(M + "sub")!).Trim();
+                return $"{WrapBaseIfNeeded(basePart)}_{{{subPart}}}";
+            }
+
+            if (elem.Name == M + "sSup")
+            {
+                var basePart = ConvertOmmlToLatex(elem.Element(M + "e")!).Trim();
+                var supPart = ConvertOmmlToLatex(elem.Element(M + "sup")!).Trim();
+                return $"{WrapBaseIfNeeded(basePart)}^{{{supPart}}}";
+            }
+
+            if (elem.Name == M + "sSubSup")
+            {
+                var basePart = ConvertOmmlToLatex(elem.Element(M + "e")!).Trim();
+                var subPart = ConvertOmmlToLatex(elem.Element(M + "sub")!).Trim();
+                var supPart = ConvertOmmlToLatex(elem.Element(M + "sup")!).Trim();
+                return $"{WrapBaseIfNeeded(basePart)}_{{{subPart}}}^{{{supPart}}}";
+            }
+
+            if (elem.Name == M + "sPre")
+            {
+                var subPart = ConvertOmmlToLatex(elem.Element(M + "sub")!).Trim();
+                var supPart = ConvertOmmlToLatex(elem.Element(M + "sup")!).Trim();
+                var basePart = ConvertOmmlToLatex(elem.Element(M + "e")!).Trim();
+                return $"{{}}_{{{subPart}}}^{{{supPart}}}{basePart}";
+            }
+
+            if (elem.Name == M + "rad")
+            {
+                var deg = elem.Element(M + "deg");
+                var degText = deg != null ? ConvertOmmlToLatex(deg).Trim() : string.Empty;
+                var body = ConvertOmmlToLatex(elem.Element(M + "e")!).Trim();
+                return string.IsNullOrWhiteSpace(degText)
+                    ? $"\\sqrt{{{body}}}"
+                    : $"\\sqrt[{degText}]{{{body}}}";
+            }
+
+            if (elem.Name == M + "d")
+            {
+                var dPr = elem.Element(M + "dPr");
+                var beg = (string?)dPr?.Element(M + "begChr")?.Attribute(M + "val") ?? "(";
+                var end = (string?)dPr?.Element(M + "endChr")?.Attribute(M + "val") ?? ")";
+                var sep = (string?)dPr?.Element(M + "sepChr")?.Attribute(M + "val") ?? ",";
+                var parts = elem.Elements(M + "e").Select(e => ConvertOmmlToLatex(e).Trim()).ToList();
+                var joined = string.Join(sep + " ", parts);
+                var leftToken = MapLatexDelimiter(beg);
+                var rightToken = MapLatexDelimiter(end);
+                return $"\\left{leftToken}{joined}\\right{rightToken}";
+            }
+
+            if (elem.Name == M + "func")
+            {
+                var fNameElem = elem.Element(M + "fName");
+                var fNameRaw = fNameElem != null ? ConvertOmmlToLatex(fNameElem).Trim() : string.Empty;
+                var arg = elem.Element(M + "e") != null ? ConvertOmmlToLatex(elem.Element(M + "e")!).Trim() : string.Empty;
+                var formattedName = FormatLatexFuncName(fNameRaw);
+                return $"{formattedName}{arg}";
+            }
+
+            if (elem.Name == M + "nary")
+            {
+                var chr = (string?)elem.Element(M + "naryPr")?.Element(M + "chr")?.Attribute(M + "val") ?? "∫";
+                var op = chr switch
+                {
+                    "∑" => "\\sum",
+                    "∏" => "\\prod",
+                    "∫" => "\\int",
+                    "∮" => "\\oint",
+                    _ => chr
+                };
+                var sub = elem.Element(M + "sub") != null ? ConvertOmmlToLatex(elem.Element(M + "sub")!).Trim() : string.Empty;
+                var sup = elem.Element(M + "sup") != null ? ConvertOmmlToLatex(elem.Element(M + "sup")!).Trim() : string.Empty;
+                var body = elem.Element(M + "e") != null ? ConvertOmmlToLatex(elem.Element(M + "e")!).Trim() : string.Empty;
+                var sb = new StringBuilder(op);
+                if (!string.IsNullOrWhiteSpace(sub)) sb.Append($"_{{{sub}}}");
+                if (!string.IsNullOrWhiteSpace(sup)) sb.Append($"^{{{sup}}}");
+                if (!string.IsNullOrWhiteSpace(body)) sb.Append(' ').Append(body);
+                return sb.ToString();
+            }
+
+            if (elem.Name == M + "limLow" || elem.Name == M + "limUpp")
+            {
+                var basePart = elem.Element(M + "e") != null ? ConvertOmmlToLatex(elem.Element(M + "e")!).Trim() : string.Empty;
+                var limPart = elem.Element(M + "lim") != null ? ConvertOmmlToLatex(elem.Element(M + "lim")!).Trim() : string.Empty;
+                var op = elem.Name == M + "limLow" ? "_" : "^";
+                return $"{FormatLatexFuncName(basePart)}{op}{{{limPart}}}";
+            }
+
+            if (elem.Name == M + "acc")
+            {
+                var chr = (string?)elem.Element(M + "accPr")?.Element(M + "chr")?.Attribute(M + "val") ?? "^";
+                var body = elem.Element(M + "e") != null ? ConvertOmmlToLatex(elem.Element(M + "e")!).Trim() : string.Empty;
+                var cmd = chr switch
+                {
+                    "¯" or "̄" => "\\bar",
+                    "→" or "⃗" => "\\vec",
+                    "~" or "̃" => "\\tilde",
+                    _ => "\\hat"
+                };
+                return $"{cmd}{{{body}}}";
+            }
+
+            if (elem.Name == M + "bar")
+            {
+                var body = elem.Element(M + "e") != null ? ConvertOmmlToLatex(elem.Element(M + "e")!).Trim() : string.Empty;
+                return $"\\overline{{{body}}}";
+            }
+
+            if (elem.Name == M + "m")
+            {
+                var rows = elem.Elements(M + "mr")
+                    .Select(mr => string.Join(" & ", mr.Elements(M + "e").Select(e => ConvertOmmlToLatex(e).Trim())));
+                return "\\begin{pmatrix}" + string.Join(@" \\ ", rows) + "\\end{pmatrix}";
+            }
+
+            // Fallback: traverse any unknown container's child math elements
+            if (elem.Name.Namespace == M && elem.HasElements && !elem.Name.LocalName.EndsWith("Pr", StringComparison.Ordinal))
+            {
+                return string.Concat(elem.Elements().Select(ConvertOmmlToLatex));
+            }
+
+            return string.Empty;
+        }
+
+        private static string WrapBaseIfNeeded(string basePart)
+        {
+            if (string.IsNullOrEmpty(basePart)) return "{}";
+            if (basePart.StartsWith("\\", StringComparison.Ordinal) || basePart.Length == 1) return basePart;
+            return FormatLatexFuncName(basePart);
+        }
+
+        private static string MapLatexDelimiter(string ch) => ch switch
+        {
+            "" => ".",
+            "{" => "\\{",
+            "}" => "\\}",
+            "|" or "∣" => "|",
+            _ => ch
+        };
+
+        private static string FormatLatexFuncName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return string.Empty;
+            if (name.StartsWith("\\", StringComparison.Ordinal)) return name + " ";
+            var lower = name.Trim().ToLowerInvariant();
+            return lower switch
+            {
+                "max" or "min" or "log" or "ln" or "sin" or "cos" or "tan" or "tg" or "ctg" or "exp" or "lim" or "abs" => $"\\{lower} ",
+                _ => name
+            };
+        }
+
+        /// <summary>
+        /// Normalizes Unicode Mathematical Alphanumeric Symbols (e.g. U+1D44E '𝑎' -> 'a') into readable ASCII characters.
+        /// </summary>
+        private static string NormalizeMathUnicode(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            var sb = new StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++)
+            {
+                int cp = char.ConvertToUtf32(text, i);
+                if (char.IsHighSurrogate(text[i])) i++;
+
+                if (cp == 0x210E) { sb.Append('h'); continue; } // Planck constant italic h
+                if (cp >= 0x1D400 && cp <= 0x1D6A3)
+                {
+                    // Bold/Italic/Bold-Italic/Sans/Monospace Latin blocks are 52-char cycles (A-Z, a-z)
+                    int offset = (cp - 0x1D400) % 52;
+                    sb.Append(offset < 26 ? (char)('A' + offset) : (char)('a' + (offset - 26)));
+                    continue;
+                }
+                if (cp >= 0x1D7CE && cp <= 0x1D7FF)
+                {
+                    int digit = (cp - 0x1D7CE) % 10;
+                    sb.Append((char)('0' + digit));
+                    continue;
+                }
+
+                sb.Append(char.ConvertFromUtf32(cp));
+            }
+            return sb.ToString();
         }
 
         private static string ResolveStyleName(string? styleId, Dictionary<string, RawStyleInfo> stylesById)

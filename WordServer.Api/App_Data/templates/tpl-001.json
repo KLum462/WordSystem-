@@ -1,0 +1,51 @@
+{
+  "id": "tpl-001",
+  "name": "Quarterly Status Report Template",
+  "description": "Standard corporate template with milestones and deliverables table",
+  "categoryId": 1,
+  "content": {
+    "paragraphs": [
+      {
+        "style": "Heading1",
+        "text": "Project Status Template"
+      },
+      {
+        "style": "Normal",
+        "text": "Fill in the project details below:"
+      }
+    ],
+    "tables": [
+      {
+        "name": "DeliverablesTable",
+        "rows": [
+          [
+            "Deliverable",
+            "Owner",
+            "Status"
+          ],
+          [
+            "API Integration",
+            "Intern",
+            "Completed"
+          ],
+          [
+            "Word Interop Client",
+            "Intern",
+            "In Progress"
+          ]
+        ]
+      }
+    ]
+  },
+  "settings": {
+    "font": "Times New Roman",
+    "fontSize": 12
+  },
+  "metadata": {
+    "author": "System",
+    "createdAt": "2026-10-07T10:00:00Z",
+    "description": "Default corporate status template",
+    "version": 1
+  },
+  "createdAt": "2026-11-23T06:58:17.2316903"
+}

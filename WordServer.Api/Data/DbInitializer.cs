@@ -2,12 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using WordClient.Core.Models;
 using WordClient.Core.Operations;
-using WordClient.Core.Services;
 using WordServer.Api.Data.Entities;
 using WordServer.Api.Services;
 
@@ -18,10 +19,12 @@ namespace WordServer.Api.Data
         private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            WriteIndented = true
+            PropertyNameCaseInsensitive = true,
+            WriteIndented = true,
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         };
 
-        public static async Task InitializeAsync(AppDbContext context)
+        public static async Task InitializeAsync(AppDbContext context, JsonFileStorageService? jsonStorage = null)
         {
             // Ensure schema is created (for both migrations or direct ensure created)
             if (context.Database.IsRelational())
@@ -106,6 +109,16 @@ namespace WordServer.Api.Data
                 );
                 await context.SaveChangesAsync();
             }
+            else if (!await context.TemplateCategories.AnyAsync(c => c.Name.Contains("GOST")))
+            {
+                context.TemplateCategories.Add(new TemplateCategoryEntity
+                {
+                    Name = "Стандарты ГОСТ (GOST)",
+                    Description = "Типовые шаблоны нормативной документации по ГОСТ",
+                    CreatedAt = DateTime.UtcNow
+                });
+                await context.SaveChangesAsync();
+            }
 
             var reportsCategoryId = await context.TemplateCategories
                 .Where(c => c.Name.Contains("Reports"))
@@ -169,36 +182,34 @@ namespace WordServer.Api.Data
                 });
             }
 
-            // Seed GOST reference template extracted from new_GOST_stend.dotx if available
+            // Seed GOST reference template from pre-generated JSON (server stores only JSON, not .dotx files)
             if (!await context.Templates.AnyAsync(t => t.Id == "tpl-gost-stend"))
             {
-                var gostPath = ResolveSeedTemplatePath("new_GOST_stend.dotx");
-                if (gostPath != null)
+                var gostJsonPath = ResolveSeedTemplatePath("tpl-gost-stend.json");
+                if (gostJsonPath != null)
                 {
                     try
                     {
-                        var gostTemplate = OpenXmlTemplateExtractor.ExtractTemplateFromFile(
-                            gostPath,
-                            overrideId: "tpl-gost-stend",
-                            overrideName: "Типовой шаблон ГОСТ (new_GOST_stend)",
-                            description: "Типовой шаблон национального стандарта РФ (разделы, поля, колонтитулы, стили КНД, оглавление, Content Controls, таблицы и логотип).",
-                            categoryId: gostCategoryId ?? reportsCategoryId);
-
-                        context.Templates.Add(new TemplateEntity
+                        var rawJson = await File.ReadAllTextAsync(gostJsonPath, Encoding.UTF8);
+                        var gostTemplate = JsonSerializer.Deserialize<TemplateDto>(rawJson, JsonOptions);
+                        if (gostTemplate != null)
                         {
-                            Id = gostTemplate.Id,
-                            Name = gostTemplate.Name,
-                            Description = gostTemplate.Description,
-                            CategoryId = gostTemplate.CategoryId,
-                            DocumentStructureJson = JsonSerializer.Serialize(gostTemplate.Content, JsonOptions),
-                            SettingsJson = JsonSerializer.Serialize(gostTemplate.Settings, JsonOptions),
-                            MetadataJson = JsonSerializer.Serialize(gostTemplate.Metadata, JsonOptions),
-                            CreatedAt = DateTime.UtcNow
-                        });
+                            context.Templates.Add(new TemplateEntity
+                            {
+                                Id = string.IsNullOrWhiteSpace(gostTemplate.Id) ? "tpl-gost-stend" : gostTemplate.Id,
+                                Name = string.IsNullOrWhiteSpace(gostTemplate.Name) ? "Типовой шаблон ГОСТ (new_GOST_stend)" : gostTemplate.Name,
+                                Description = gostTemplate.Description,
+                                CategoryId = gostCategoryId ?? gostTemplate.CategoryId ?? reportsCategoryId,
+                                DocumentStructureJson = JsonSerializer.Serialize(gostTemplate.Content, JsonOptions),
+                                SettingsJson = JsonSerializer.Serialize(gostTemplate.Settings, JsonOptions),
+                                MetadataJson = JsonSerializer.Serialize(gostTemplate.Metadata, JsonOptions),
+                                CreatedAt = DateTime.UtcNow
+                            });
+                        }
                     }
                     catch
                     {
-                        // Non-fatal if sample .dotx cannot be read in constrained environment
+                        // Non-fatal if seed JSON cannot be read in constrained environment
                     }
                 }
             }
@@ -274,19 +285,26 @@ namespace WordServer.Api.Data
 
             // Template Categories already seeded above before Templates
 
-            // Seed Document Version for doc-001
-            if (!await context.DocumentVersions.AnyAsync(v => v.DocumentId == "doc-001"))
+            // Seed Document Version for doc-001 (and backfill legacy placeholder ContentJson so restore works)
+            var doc001V1 = await context.DocumentVersions.FirstOrDefaultAsync(v => v.DocumentId == "doc-001" && v.VersionNumber == 1);
+            var doc001Entity = await context.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.Id == "doc-001");
+            if (doc001V1 == null)
             {
                 context.DocumentVersions.Add(new DocumentVersionEntity
                 {
                     DocumentId = "doc-001",
                     VersionNumber = 1,
-                    Title = "Report v1.0",
-                    ContentJson = "{\"status\": \"Initial approved release\"}",
+                    Title = doc001Entity?.Title ?? "Report",
+                    ContentJson = doc001Entity?.ContentJson ?? "{\"paragraphs\":[{\"style\":\"Heading1\",\"text\":\"Heading\"},{\"style\":\"Normal\",\"text\":\"First paragraph\"},{\"style\":\"Normal\",\"text\":\"Second paragraph\"}],\"tables\":[{\"name\":\"Table1\",\"rows\":[[\"Column1\",\"Column2\"],[\"Value1\",\"Value2\"]]}]}",
                     Author = "Ivan",
                     ChangeNotes = "Initial generation from internship template",
                     CreatedAt = DateTime.UtcNow
                 });
+            }
+            else if (doc001Entity != null && doc001V1.ContentJson.Contains("Initial approved release", StringComparison.OrdinalIgnoreCase))
+            {
+                doc001V1.Title = doc001Entity.Title;
+                doc001V1.ContentJson = doc001Entity.ContentJson;
             }
 
             // Seed Document Comment for doc-001
@@ -317,6 +335,54 @@ namespace WordServer.Api.Data
             }
 
             await context.SaveChangesAsync();
+
+            if (jsonStorage != null && jsonStorage.IsMirrorEnabled)
+            {
+                await SyncJsonFilesAsync(context, jsonStorage);
+            }
+        }
+
+        private static async Task SyncJsonFilesAsync(AppDbContext context, JsonFileStorageService jsonStorage)
+        {
+            var documents = await context.Documents.AsNoTracking().ToListAsync();
+            foreach (var entity in documents)
+            {
+                var docPath = jsonStorage.GetDocumentJsonPath(entity.Id);
+                if (!File.Exists(docPath))
+                {
+                    var docDto = new DocumentDto
+                    {
+                        Id = entity.Id,
+                        Title = entity.Title,
+                        Metadata = JsonSerializer.Deserialize<DocumentMetadataDto>(entity.MetadataJson, JsonOptions) ?? new DocumentMetadataDto(),
+                        Content = JsonSerializer.Deserialize<DocumentContentDto>(entity.ContentJson, JsonOptions) ?? new DocumentContentDto(),
+                        Settings = JsonSerializer.Deserialize<DocumentSettingsDto>(entity.SettingsJson, JsonOptions) ?? new DocumentSettingsDto()
+                    };
+                    await jsonStorage.SaveDocumentJsonAsync(docDto);
+                }
+            }
+
+            var templates = await context.Templates.AsNoTracking().ToListAsync();
+            foreach (var entity in templates)
+            {
+                var tplPath = jsonStorage.GetTemplateJsonPath(entity.Id);
+                if (!File.Exists(tplPath))
+                {
+                    var tplDto = new TemplateDto
+                    {
+                        Id = entity.Id,
+                        Name = entity.Name,
+                        Description = entity.Description,
+                        CategoryId = entity.CategoryId,
+                        Content = JsonSerializer.Deserialize<DocumentContentDto>(entity.DocumentStructureJson, JsonOptions) ?? new DocumentContentDto(),
+                        Settings = JsonSerializer.Deserialize<DocumentSettingsDto>(entity.SettingsJson, JsonOptions) ?? new DocumentSettingsDto(),
+                        Metadata = JsonSerializer.Deserialize<DocumentMetadataDto>(entity.MetadataJson, JsonOptions) ?? new DocumentMetadataDto(),
+                        CreatedAt = entity.CreatedAt,
+                        UpdatedAt = entity.UpdatedAt
+                    };
+                    await jsonStorage.SaveTemplateJsonAsync(tplDto);
+                }
+            }
         }
 
         private static string? ResolveSeedTemplatePath(string fileName)

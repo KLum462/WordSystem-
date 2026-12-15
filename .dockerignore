@@ -1,0 +1,15 @@
+**/.git
+**/.vs
+**/.vscode
+**/bin
+**/obj
+**/logs
+**/TestResults
+**/*.user
+**/*.suo
+**/*.db
+**/*.db-shm
+**/*.db-wal
+WordVstoAddIn/
+WordClient.TestApp/
+WordServer.Tests/

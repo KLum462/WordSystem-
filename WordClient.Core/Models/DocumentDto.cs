@@ -151,6 +151,12 @@ namespace WordClient.Core.Models
         public string? FieldCode { get; set; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? MathLatex { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? MathDisplay { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public EmbeddedImageDto? Image { get; set; }
     }
 
