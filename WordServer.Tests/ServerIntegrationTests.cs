@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -20,6 +21,7 @@ using WordClient.Core.Configuration;
 using WordClient.Core.Models;
 using WordClient.Core.Operations;
 using WordClient.Core.Services;
+using WordServer.Api.Controllers;
 using WordServer.Api.Data;
 using WordServer.Api.Middleware;
 using WordServer.Api.Services;
@@ -912,7 +914,18 @@ namespace WordServer.Tests
         [Fact]
         public async Task UploadDocument_ValidDocx_SavesToUploadsAndCanBeListedAndDownloaded()
         {
-            var sampleBytes = Encoding.UTF8.GetBytes("PK\x03\x04MockDocxContentForIntegrationTest");
+            var sampleBytes = OpenXmlDocumentExporter.ExportToBytes(new DocumentDto
+            {
+                Id = "upload-test-doc",
+                Title = "Quarterly Report",
+                Content = new DocumentContentDto
+                {
+                    Paragraphs = new List<ParagraphDto>
+                    {
+                        new ParagraphDto { Style = "Normal", Text = "Integration test valid .docx content" }
+                    }
+                }
+            });
             using var multipart = new MultipartFormDataContent();
             var fileContent = new ByteArrayContent(sampleBytes);
             fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
@@ -2111,6 +2124,303 @@ namespace WordServer.Tests
             {
                 try { Directory.Delete(tempDir, recursive: true); } catch { }
             }
+        }
+
+        [Fact]
+        public async Task OpenXmlImport_WithDtdXxe_RejectedWithInvalidDataAndBadRequest()
+        {
+            const string xxeFlatOpcXml = @"<?xml version=""1.0"" encoding=""UTF-8""?>
+<!DOCTYPE pkg [
+  <!ENTITY xxe SYSTEM ""file:///etc/passwd"">
+]>
+<pkg:package xmlns:pkg=""http://schemas.microsoft.com/office/2006/xmlPackage"">
+  <pkg:part pkg:name=""/word/document.xml"">
+    <pkg:xmlData>
+      <w:document xmlns:w=""http://schemas.openxmlformats.org/wordprocessingml/2006/main"">
+        <w:body><w:p><w:r><w:t>&xxe;</w:t></w:r></w:p></w:body>
+      </w:document>
+    </pkg:xmlData>
+  </pkg:part>
+</pkg:package>";
+
+            Assert.Throws<InvalidDataException>(() =>
+                OpenXmlTemplateExtractor.ExtractDocumentFromFlatOpcXml(xxeFlatOpcXml, "xxe.docx"));
+
+            // Also build a .docx ZIP whose word/document.xml contains DTD/XXE
+            byte[] xxeDocxBytes;
+            using (var ms = new MemoryStream())
+            {
+                using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    var entry = archive.CreateEntry("word/document.xml");
+                    using var sw = new StreamWriter(entry.Open(), Encoding.UTF8);
+                    sw.Write(@"<?xml version=""1.0"" encoding=""UTF-8""?>
+<!DOCTYPE doc [ <!ENTITY xxe SYSTEM ""file:///c:/windows/win.ini""> ]>
+<w:document xmlns:w=""http://schemas.openxmlformats.org/wordprocessingml/2006/main"">
+  <w:body><w:p><w:r><w:t>&xxe;</w:t></w:r></w:p></w:body>
+</w:document>");
+                }
+                xxeDocxBytes = ms.ToArray();
+            }
+
+            using (var stream = new MemoryStream(xxeDocxBytes))
+            {
+                Assert.Throws<InvalidDataException>(() =>
+                    OpenXmlTemplateExtractor.ExtractDocumentFromStream(stream, "xxe.docx"));
+            }
+
+            using var multipart = new MultipartFormDataContent();
+            multipart.Add(new ByteArrayContent(xxeDocxBytes), "file", "xxe.docx");
+            var req = new HttpRequestMessage(HttpMethod.Post, "/api/templates/import") { Content = multipart };
+            req.Headers.Add("X-API-Key", ValidApiKey);
+
+            var resp = await _client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
+        }
+
+        [Fact]
+        public void OpenXmlTemplateExtractor_ExcessiveZipEntries_ThrowsInvalidDataException()
+        {
+            byte[] manyEntriesZip;
+            using (var ms = new MemoryStream())
+            {
+                using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    for (int i = 0; i < 1005; i++)
+                    {
+                        archive.CreateEntry($"junk/file_{i}.txt");
+                    }
+                }
+                manyEntriesZip = ms.ToArray();
+            }
+
+            using var readStream = new MemoryStream(manyEntriesZip);
+            Assert.Throws<InvalidDataException>(() =>
+                OpenXmlTemplateExtractor.ExtractDocumentFromStream(readStream, "bomb.docx"));
+        }
+
+        [Fact]
+        public async Task UploadDocument_FakeDocxContent_ReturnsBadRequest()
+        {
+            // 1. Plain text disguised as .docx
+            using (var multipart = new MultipartFormDataContent())
+            {
+                multipart.Add(new ByteArrayContent(Encoding.UTF8.GetBytes("This is plain text, not a ZIP")), "file", "fake.docx");
+                var req = new HttpRequestMessage(HttpMethod.Post, "/api/documents/upload") { Content = multipart };
+                req.Headers.Add("X-API-Key", ValidApiKey);
+
+                var resp = await _client.SendAsync(req);
+                Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
+            }
+
+            // 2. Valid ZIP archive without word/document.xml
+            byte[] zipWithoutDocumentXml;
+            using (var ms = new MemoryStream())
+            {
+                using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    var entry = archive.CreateEntry("readme.txt");
+                    using var sw = new StreamWriter(entry.Open(), Encoding.UTF8);
+                    sw.Write("not a docx");
+                }
+                zipWithoutDocumentXml = ms.ToArray();
+            }
+
+            using (var multipart2 = new MultipartFormDataContent())
+            {
+                multipart2.Add(new ByteArrayContent(zipWithoutDocumentXml), "file", "no-docxml.docx");
+                var req2 = new HttpRequestMessage(HttpMethod.Post, "/api/documents/upload") { Content = multipart2 };
+                req2.Headers.Add("X-API-Key", ValidApiKey);
+
+                var resp2 = await _client.SendAsync(req2);
+                Assert.Equal(HttpStatusCode.BadRequest, resp2.StatusCode);
+            }
+        }
+
+        [Fact]
+        public async Task DownloadUploadedFile_Gitkeep_ReturnsBadRequest()
+        {
+            var gitkeepPath = Path.Combine(_factory.UploadsTestDir, ".gitkeep");
+            await File.WriteAllTextAsync(gitkeepPath, string.Empty);
+
+            var req = new HttpRequestMessage(HttpMethod.Get, "/api/documents/uploads/.gitkeep");
+            req.Headers.Add("X-API-Key", ValidApiKey);
+
+            var resp = await _client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
+        }
+
+        [Fact]
+        public async Task CreateDocumentAndTemplate_InvalidIdOrTooLongTitle_ReturnsBadRequest()
+        {
+            // Invalid document IDs
+            foreach (var badId in new[] { "../bad", "doc/1", "doc\\1", "doc?1", "doc#1" })
+            {
+                var docReq = new HttpRequestMessage(HttpMethod.Post, "/api/documents");
+                docReq.Headers.Add("X-API-Key", ValidApiKey);
+                docReq.Content = new StringContent(
+                    JsonSerializer.Serialize(new DocumentDto { Id = badId, Title = "Valid Title" }, JsonOptions),
+                    Encoding.UTF8,
+                    "application/json");
+
+                var docResp = await _client.SendAsync(docReq);
+                Assert.Equal(HttpStatusCode.BadRequest, docResp.StatusCode);
+
+                var tplReq = new HttpRequestMessage(HttpMethod.Post, "/api/templates");
+                tplReq.Headers.Add("X-API-Key", ValidApiKey);
+                tplReq.Content = new StringContent(
+                    JsonSerializer.Serialize(new TemplateDto { Id = badId, Name = "Valid Name" }, JsonOptions),
+                    Encoding.UTF8,
+                    "application/json");
+
+                var tplResp = await _client.SendAsync(tplReq);
+                Assert.Equal(HttpStatusCode.BadRequest, tplResp.StatusCode);
+            }
+
+            // Too long Title (> 255)
+            var longTitleReq = new HttpRequestMessage(HttpMethod.Post, "/api/documents");
+            longTitleReq.Headers.Add("X-API-Key", ValidApiKey);
+            longTitleReq.Content = new StringContent(
+                JsonSerializer.Serialize(new DocumentDto
+                {
+                    Id = $"doc-long-{Guid.NewGuid():N}".Substring(0, 20),
+                    Title = new string('T', 256)
+                }, JsonOptions),
+                Encoding.UTF8,
+                "application/json");
+            Assert.Equal(HttpStatusCode.BadRequest, (await _client.SendAsync(longTitleReq)).StatusCode);
+
+            // Too long Template Name (> 255)
+            var longNameReq = new HttpRequestMessage(HttpMethod.Post, "/api/templates");
+            longNameReq.Headers.Add("X-API-Key", ValidApiKey);
+            longNameReq.Content = new StringContent(
+                JsonSerializer.Serialize(new TemplateDto
+                {
+                    Id = $"tpl-long-{Guid.NewGuid():N}".Substring(0, 20),
+                    Name = new string('N', 256)
+                }, JsonOptions),
+                Encoding.UTF8,
+                "application/json");
+            Assert.Equal(HttpStatusCode.BadRequest, (await _client.SendAsync(longNameReq)).StatusCode);
+        }
+
+        [Fact]
+        public async Task CreateComment_NonExistentDocumentId_ReturnsNotFound()
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, "/api/management/comments");
+            req.Headers.Add("X-API-Key", ValidApiKey);
+            req.Content = new StringContent(
+                JsonSerializer.Serialize(new CreateCommentRequest
+                {
+                    DocumentId = "non-existent-doc-404",
+                    Author = "SpoofedAuthor",
+                    Comment = "This target does not exist."
+                }, JsonOptions),
+                Encoding.UTF8,
+                "application/json");
+
+            var resp = await _client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.NotFound, resp.StatusCode);
+        }
+
+        [Fact]
+        public async Task AuthenticatedRequests_EnforceAuthorIdentity_OverClientSuppliedAuthor()
+        {
+            var docId = $"auth-doc-{Guid.NewGuid():N}".Substring(0, 20);
+            var createReq = new HttpRequestMessage(HttpMethod.Post, "/api/documents");
+            createReq.Headers.Add("X-API-Key", ValidApiKey);
+            createReq.Content = new StringContent(
+                JsonSerializer.Serialize(new DocumentDto
+                {
+                    Id = docId,
+                    Title = "Author Integrity Test",
+                    Metadata = new DocumentMetadataDto { Author = "SpoofedUser" }
+                }, JsonOptions),
+                Encoding.UTF8,
+                "application/json");
+
+            var createResp = await _client.SendAsync(createReq);
+            Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
+            var created = JsonSerializer.Deserialize<DocumentDto>(await createResp.Content.ReadAsStringAsync(), JsonOptions);
+            Assert.NotNull(created);
+            Assert.NotEqual("SpoofedUser", created!.Metadata.Author);
+
+            // Comment author is also taken from authenticated user
+            var cmtReq = new HttpRequestMessage(HttpMethod.Post, "/api/management/comments");
+            cmtReq.Headers.Add("X-API-Key", ValidApiKey);
+            cmtReq.Content = new StringContent(
+                JsonSerializer.Serialize(new CreateCommentRequest
+                {
+                    DocumentId = docId,
+                    Author = "SpoofedCommenter",
+                    Comment = "Verified author check"
+                }, JsonOptions),
+                Encoding.UTF8,
+                "application/json");
+
+            var cmtResp = await _client.SendAsync(cmtReq);
+            Assert.Equal(HttpStatusCode.Created, cmtResp.StatusCode);
+            using var cmtJson = JsonDocument.Parse(await cmtResp.Content.ReadAsStringAsync());
+            Assert.NotEqual("SpoofedCommenter", cmtJson.RootElement.GetProperty("author").GetString());
+        }
+
+        [Fact]
+        public async Task HealthController_Returns503WhenDbUnavailable_AndHidesDatabaseProvider()
+        {
+            // Healthy response must not leak databaseProvider
+            var okResp = await _client.GetAsync("/api/health");
+            Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
+            var okBody = await okResp.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("databaseProvider", okBody, StringComparison.OrdinalIgnoreCase);
+
+            // Unreachable DB -> 503 Service Unavailable
+            var unreachableDbPath = Path.Combine(Path.GetTempPath(), $"missing_dir_{Guid.NewGuid():N}", "unopened.db");
+            var options = new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite($"Data Source={unreachableDbPath};Mode=ReadOnly")
+                .Options;
+
+            await using var unavailableDb = new AppDbContext(options);
+            var controller = new HealthController(unavailableDb);
+            var actionResult = await controller.GetHealth();
+
+            var objectResult = Assert.IsType<Microsoft.AspNetCore.Mvc.ObjectResult>(actionResult);
+            Assert.Equal(StatusCodes.Status503ServiceUnavailable, objectResult.StatusCode);
+
+            var payloadJson = JsonSerializer.Serialize(objectResult.Value, JsonOptions);
+            using var doc = JsonDocument.Parse(payloadJson);
+            Assert.Equal("Degraded", doc.RootElement.GetProperty("status").GetString());
+            Assert.False(doc.RootElement.GetProperty("databaseConnected").GetBoolean());
+            Assert.False(doc.RootElement.TryGetProperty("databaseProvider", out _));
+        }
+
+        [Fact]
+        public async Task ApiClient_UploadDocumentBytesAsync_ValidatesAndUploadsInMemory()
+        {
+            using var api = new ApiClient(new ClientConfig
+            {
+                ServerUrl = _client.BaseAddress!.ToString(),
+                ApiKey = ValidApiKey,
+                TimeoutSeconds = 30,
+                MaxRetries = 1,
+                MaxFileSizeBytes = 1024 * 1024
+            }, _factory.CreateClient());
+
+            var validBytes = OpenXmlDocumentExporter.ExportToBytes(new DocumentDto
+            {
+                Id = "in-memory-upload",
+                Title = "In-Memory Upload",
+                Content = new DocumentContentDto
+                {
+                    Paragraphs = new List<ParagraphDto> { new ParagraphDto { Style = "Normal", Text = "Unsaved edits" } }
+                }
+            });
+
+            var uploaded = await api.UploadDocumentBytesAsync(validBytes, "live-doc.docx");
+            Assert.Equal("live-doc.docx", uploaded.FileName);
+            Assert.Equal(validBytes.Length, uploaded.SizeBytes);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                api.UploadDocumentBytesAsync(validBytes, "wrong-ext.txt"));
         }
     }
 }

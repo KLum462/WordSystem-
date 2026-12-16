@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -109,6 +110,11 @@ namespace WordServer.Api.Services
                 return ServiceResult<DocumentDto>.BadRequest("Document ID cannot be empty.");
             }
 
+            if (!ValidationRules.IsValidSafeId(id))
+            {
+                return ServiceResult<DocumentDto>.BadRequest(ValidationRules.SafeIdErrorMessage);
+            }
+
             var entity = await _db.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.Id == id);
             if (entity == null)
             {
@@ -145,14 +151,27 @@ namespace WordServer.Api.Services
                 return ServiceResult<DocumentDto>.BadRequest("Document must have a valid Id and Title.");
             }
 
+            if (!ValidationRules.IsValidSafeId(doc.Id))
+            {
+                return ServiceResult<DocumentDto>.BadRequest(ValidationRules.SafeIdErrorMessage);
+            }
+
+            if (doc.Title.Length > ValidationRules.MaxTitleOrNameLength)
+            {
+                return ServiceResult<DocumentDto>.BadRequest($"Document Title must not exceed {ValidationRules.MaxTitleOrNameLength} characters.");
+            }
+
+            if (doc.Metadata?.Description != null && doc.Metadata.Description.Length > ValidationRules.MaxDescriptionLength)
+            {
+                return ServiceResult<DocumentDto>.BadRequest($"Document Description must not exceed {ValidationRules.MaxDescriptionLength} characters.");
+            }
+
             if (await _db.Documents.AnyAsync(d => d.Id == doc.Id))
             {
                 return ServiceResult<DocumentDto>.Conflict($"Document with ID '{doc.Id}' already exists.");
             }
 
-            var author = !string.IsNullOrWhiteSpace(doc.Metadata?.Author)
-                ? doc.Metadata.Author
-                : authUser?.FullName ?? authUser?.Username ?? "Unknown";
+            var author = ResolveAuthor(authUser, doc.Metadata?.Author, "Unknown");
 
             doc.Metadata ??= new DocumentMetadataDto();
             doc.Metadata.Author = author;
@@ -208,6 +227,21 @@ namespace WordServer.Api.Services
                 return ServiceResult<DocumentDto>.BadRequest("Document ID and body are required.");
             }
 
+            if (!ValidationRules.IsValidSafeId(id))
+            {
+                return ServiceResult<DocumentDto>.BadRequest(ValidationRules.SafeIdErrorMessage);
+            }
+
+            if (!string.IsNullOrEmpty(doc.Title) && doc.Title.Length > ValidationRules.MaxTitleOrNameLength)
+            {
+                return ServiceResult<DocumentDto>.BadRequest($"Document Title must not exceed {ValidationRules.MaxTitleOrNameLength} characters.");
+            }
+
+            if (doc.Metadata?.Description != null && doc.Metadata.Description.Length > ValidationRules.MaxDescriptionLength)
+            {
+                return ServiceResult<DocumentDto>.BadRequest($"Document Description must not exceed {ValidationRules.MaxDescriptionLength} characters.");
+            }
+
             var entity = await _db.Documents.FirstOrDefaultAsync(d => d.Id == id);
             if (entity == null)
             {
@@ -222,9 +256,7 @@ namespace WordServer.Api.Services
             var existingMeta = JsonSerializer.Deserialize<DocumentMetadataDto>(entity.MetadataJson, JsonOptions)
                                ?? new DocumentMetadataDto();
 
-            var author = !string.IsNullOrWhiteSpace(doc.Metadata?.Author)
-                ? doc.Metadata.Author
-                : authUser?.FullName ?? authUser?.Username ?? existingMeta.Author;
+            var author = ResolveAuthor(authUser, doc.Metadata?.Author, existingMeta.Author);
 
             var updatedMeta = new DocumentMetadataDto
             {
@@ -281,6 +313,11 @@ namespace WordServer.Api.Services
                 return ServiceResult<bool>.BadRequest("Document ID cannot be empty.");
             }
 
+            if (!ValidationRules.IsValidSafeId(id))
+            {
+                return ServiceResult<bool>.BadRequest(ValidationRules.SafeIdErrorMessage);
+            }
+
             var entity = await _db.Documents.FirstOrDefaultAsync(d => d.Id == id);
             if (entity == null)
             {
@@ -306,6 +343,11 @@ namespace WordServer.Api.Services
             if (string.IsNullOrWhiteSpace(id))
             {
                 return ServiceResult<DocumentDto>.BadRequest("Document ID cannot be empty.");
+            }
+
+            if (!ValidationRules.IsValidSafeId(id))
+            {
+                return ServiceResult<DocumentDto>.BadRequest(ValidationRules.SafeIdErrorMessage);
             }
 
             var entity = await _db.Documents.FirstOrDefaultAsync(d => d.Id == id);
@@ -511,6 +553,33 @@ namespace WordServer.Api.Services
                 return ServiceResult<DocumentUploadResponse>.BadRequest("Only .docx files are supported for upload.");
             }
 
+            byte[] fileBytes;
+            using (var ms = new MemoryStream())
+            {
+                var buffer = new byte[81920];
+                long totalRead = 0;
+                int bytesRead;
+                while ((bytesRead = await fileStream.ReadAsync(buffer, 0, buffer.Length)) > 0)
+                {
+                    totalRead += bytesRead;
+                    if (totalRead > MaxAllowedSizeBytes)
+                    {
+                        return ServiceResult<DocumentUploadResponse>.PayloadTooLarge(
+                            $"Uploaded file '{originalFileName}' exceeds maximum allowed limit of {MaxAllowedSizeBytes / 1024.0 / 1024.0:F0} MB.");
+                    }
+
+                    ms.Write(buffer, 0, bytesRead);
+                }
+
+                fileBytes = ms.ToArray();
+            }
+
+            if (!IsValidDocxArchive(fileBytes))
+            {
+                return ServiceResult<DocumentUploadResponse>.BadRequest(
+                    "Invalid .docx file: expected a valid OpenXML ZIP archive containing word/document.xml.");
+            }
+
             var safeBaseName = new string(Path.GetFileNameWithoutExtension(safeOriginalName)
                 .Select(ch => char.IsLetterOrDigit(ch) || ch == '-' || ch == '_' ? ch : '_')
                 .ToArray());
@@ -524,18 +593,16 @@ namespace WordServer.Api.Services
             var uploadsDir = GetUploadsDirectory();
             var fullFilePath = Path.Combine(uploadsDir, storedFileName);
 
-            await using (var stream = new FileStream(fullFilePath, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                await fileStream.CopyToAsync(stream);
-            }
+            await File.WriteAllBytesAsync(fullFilePath, fileBytes);
+            var actualLength = fileBytes.LongLength;
 
             var now = DateTime.UtcNow;
             _db.ProcessingHistory.Add(new ProcessingHistoryEntity
             {
                 DocumentId = uploadId,
                 Operation = "upload_docx",
-                InputLength = (int)Math.Min(int.MaxValue, fileLength),
-                ResultLength = (int)Math.Min(int.MaxValue, fileLength),
+                InputLength = (int)Math.Min(int.MaxValue, actualLength),
+                ResultLength = (int)Math.Min(int.MaxValue, actualLength),
                 ClientIp = clientIp,
                 Timestamp = now
             });
@@ -544,14 +611,14 @@ namespace WordServer.Api.Services
             {
                 Timestamp = now,
                 Level = "Information",
-                Message = $"Uploaded file '{safeOriginalName}' ({fileLength} bytes) stored as '{storedFileName}'.",
+                Message = $"Uploaded file '{safeOriginalName}' ({actualLength} bytes) stored as '{storedFileName}'.",
                 Source = "DocumentService.UploadDocxAsync"
             });
 
             await _db.SaveChangesAsync();
 
             _logger.LogInformation("Stored uploaded .docx file '{FileName}' ({SizeBytes} bytes) in App_Data/uploads as '{StoredFileName}'.",
-                safeOriginalName, fileLength, storedFileName);
+                safeOriginalName, actualLength, storedFileName);
 
             return ServiceResult<DocumentUploadResponse>.Created(new DocumentUploadResponse
             {
@@ -559,7 +626,7 @@ namespace WordServer.Api.Services
                 FileName = safeOriginalName,
                 StoredFileName = storedFileName,
                 RelativePath = $"App_Data/uploads/{storedFileName}",
-                SizeBytes = fileLength,
+                SizeBytes = actualLength,
                 UploadedAt = now
             });
         }
@@ -590,8 +657,21 @@ namespace WordServer.Api.Services
                 return ServiceResult<DownloadFileStreamResult>.BadRequest("Invalid file name.");
             }
 
-            var uploadsDir = GetUploadsDirectory();
-            var fullPath = Path.Combine(uploadsDir, safeName);
+            if (!string.Equals(Path.GetExtension(safeName), ".docx", StringComparison.OrdinalIgnoreCase))
+            {
+                return ServiceResult<DownloadFileStreamResult>.BadRequest("Only .docx files can be downloaded.");
+            }
+
+            var uploadsDir = Path.GetFullPath(GetUploadsDirectory());
+            var uploadsDirWithSeparator = uploadsDir.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                ? uploadsDir
+                : uploadsDir + Path.DirectorySeparatorChar;
+            var fullPath = Path.GetFullPath(Path.Combine(uploadsDir, safeName));
+            if (!fullPath.StartsWith(uploadsDirWithSeparator, StringComparison.OrdinalIgnoreCase))
+            {
+                return ServiceResult<DownloadFileStreamResult>.BadRequest("Invalid file path.");
+            }
+
             if (!File.Exists(fullPath))
             {
                 return ServiceResult<DownloadFileStreamResult>.NotFound($"Uploaded file '{safeName}' was not found.");
@@ -604,6 +684,44 @@ namespace WordServer.Api.Services
                 ContentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 FileName = safeName
             });
+        }
+
+        private static string ResolveAuthor(UserEntity? authUser, string? requestedAuthor, string? fallbackAuthor)
+        {
+            if (authUser != null)
+            {
+                return !string.IsNullOrWhiteSpace(authUser.FullName)
+                    ? authUser.FullName
+                    : authUser.Username;
+            }
+
+            if (!string.IsNullOrWhiteSpace(requestedAuthor))
+            {
+                return requestedAuthor.Trim();
+            }
+
+            return string.IsNullOrWhiteSpace(fallbackAuthor) ? "Unknown" : fallbackAuthor;
+        }
+
+        private static bool IsValidDocxArchive(byte[] bytes)
+        {
+            if (bytes.Length < 4 ||
+                bytes[0] != 0x50 || bytes[1] != 0x4B || bytes[2] != 0x03 || bytes[3] != 0x04)
+            {
+                return false;
+            }
+
+            try
+            {
+                using var ms = new MemoryStream(bytes, writable: false);
+                using var archive = new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: false);
+                return archive.Entries.Any(e =>
+                    string.Equals(e.FullName, "word/document.xml", StringComparison.OrdinalIgnoreCase));
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
         }
 
         private static DocumentDto MapToDto(DocumentEntity entity, DocumentMetadataDto? overrideMeta = null)

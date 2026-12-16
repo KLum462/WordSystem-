@@ -9,6 +9,11 @@ namespace WordServer.Api.Services
 {
     public class TextProcessingService
     {
+        private static readonly Regex DoubleSpaceRegex = new(
+            @"[^\r\n] {2,}[^\r\n]",
+            RegexOptions.Compiled,
+            TimeSpan.FromSeconds(1));
+
         public static bool TryGetOperation(TextProcessRequest request, out IOperation operation, out string error) =>
             TextOperations.TryGetOperation(request.Operation, out operation, out error);
 
@@ -53,7 +58,7 @@ namespace WordServer.Api.Services
                 issues.Add("Документ не содержит читаемых слов.");
             }
 
-            int doubleSpaceCount = Regex.Matches(text, @"[^\r\n] {2,}[^\r\n]").Count;
+            int doubleSpaceCount = DoubleSpaceRegex.Matches(text).Count;
             if (doubleSpaceCount > 0)
             {
                 issues.Add($"{DetectedMasculine(doubleSpaceCount, capitalize: true)} {doubleSpaceCount} {Decline(doubleSpaceCount, "случай", "случая", "случаев")} множественных пробелов подряд.");

@@ -29,6 +29,7 @@ namespace WordServer.Api.Controllers
         }
 
         [HttpPost("process")]
+        [RequestSizeLimit(10_485_760)]
         public async Task<IActionResult> ProcessText([FromBody] TextProcessRequest request)
         {
             if (request == null || request.Text == null)

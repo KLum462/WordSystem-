@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using WordServer.Api.Data;
 
@@ -20,25 +21,29 @@ namespace WordServer.Api.Controllers
         public async Task<IActionResult> GetHealth()
         {
             bool dbConnected = false;
-            string dbProvider = "Unknown";
             try
             {
                 dbConnected = await _db.Database.CanConnectAsync();
-                dbProvider = _db.Database.ProviderName ?? "Unknown";
             }
             catch
             {
                 dbConnected = false;
             }
 
-            return Ok(new
+            var payload = new
             {
                 status = dbConnected ? "Healthy" : "Degraded",
                 databaseConnected = dbConnected,
-                databaseProvider = dbProvider,
                 timestamp = DateTime.UtcNow,
                 version = "1.0.0"
-            });
+            };
+
+            if (!dbConnected)
+            {
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, payload);
+            }
+
+            return Ok(payload);
         }
     }
 }

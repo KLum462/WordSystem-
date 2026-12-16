@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml;
 using System.Xml.Linq;
 using WordClient.Core.Models;
 
@@ -31,6 +32,53 @@ namespace WordClient.Core.Services
         private static readonly XNamespace Pkg = "http://schemas.microsoft.com/office/2006/xmlPackage";
         private static readonly XNamespace Dc = "http://purl.org/dc/elements/1.1/";
         private static readonly XNamespace DcTerms = "http://purl.org/dc/terms/";
+
+        private const int MaxZipEntries = 1000;
+        private const long MaxUncompressedBytes = 150L * 1024 * 1024; // 150 MB
+        private const long MaxXmlPartChars = 50_000_000;
+        private const long MaxFlatOpcXmlChars = 150_000_000;
+        private const long MaxCharactersFromEntities = 1024;
+        private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(1);
+
+        private sealed class ArchiveReadBudget
+        {
+            private readonly long _maxTotalBytes;
+            private long _totalBytesRead;
+
+            public ArchiveReadBudget(long maxTotalBytes)
+            {
+                _maxTotalBytes = maxTotalBytes;
+            }
+
+            public byte[] ReadEntryBytes(ZipArchiveEntry entry)
+            {
+                using var es = entry.Open();
+                using var ms = new MemoryStream();
+                var buffer = new byte[81920];
+                int read;
+                while ((read = es.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    _totalBytesRead += read;
+                    if (_totalBytesRead > _maxTotalBytes)
+                    {
+                        throw new InvalidDataException(
+                            $"OpenXML archive uncompressed content exceeds maximum allowed limit of {_maxTotalBytes / (1024 * 1024)} MB.");
+                    }
+
+                    ms.Write(buffer, 0, read);
+                }
+
+                return ms.ToArray();
+            }
+        }
+
+        private static XmlReaderSettings CreateSafeXmlReaderSettings(long maxCharactersInDocument) => new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersFromEntities = MaxCharactersFromEntities,
+            MaxCharactersInDocument = maxCharactersInDocument
+        };
 
         private sealed class RawStyleInfo
         {
@@ -94,14 +142,32 @@ namespace WordClient.Core.Services
                 throw new ArgumentException("Flat OPC XML cannot be empty.", nameof(flatOpcXml));
             }
 
-            var pkgDoc = XDocument.Parse(flatOpcXml);
+            XDocument pkgDoc;
+            try
+            {
+                using var sr = new StringReader(flatOpcXml);
+                using var reader = XmlReader.Create(sr, CreateSafeXmlReaderSettings(MaxFlatOpcXmlChars));
+                pkgDoc = XDocument.Load(reader);
+            }
+            catch (XmlException ex)
+            {
+                throw new InvalidDataException($"Invalid or unsafe Flat OPC XML: {ex.Message}", ex);
+            }
+
             var root = pkgDoc.Root ?? throw new InvalidDataException("Invalid Flat OPC XML: missing root element.");
 
             using var zipStream = new MemoryStream();
             using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Create, leaveOpen: true))
             {
+                int partCount = 0;
+                long totalDecodedBytes = 0;
                 foreach (var part in root.Elements(Pkg + "part"))
                 {
+                    if (++partCount > MaxZipEntries)
+                    {
+                        throw new InvalidDataException($"Flat OPC package contains too many parts (> {MaxZipEntries}).");
+                    }
+
                     var partName = ((string?)part.Attribute(Pkg + "name") ?? string.Empty).TrimStart('/');
                     if (string.IsNullOrWhiteSpace(partName)) continue;
 
@@ -118,8 +184,15 @@ namespace WordClient.Core.Services
                     }
                     else if (binaryData != null && !string.IsNullOrWhiteSpace(binaryData.Value))
                     {
-                        var cleanedBase64 = Regex.Replace(binaryData.Value, @"\s+", string.Empty);
+                        var cleanedBase64 = Regex.Replace(binaryData.Value, @"\s+", string.Empty, RegexOptions.None, RegexTimeout);
                         var bytes = Convert.FromBase64String(cleanedBase64);
+                        totalDecodedBytes += bytes.Length;
+                        if (totalDecodedBytes > MaxUncompressedBytes)
+                        {
+                            throw new InvalidDataException(
+                                $"Flat OPC package binary content exceeds maximum allowed limit of {MaxUncompressedBytes / (1024 * 1024)} MB.");
+                        }
+
                         var entry = archive.CreateEntry(partName, CompressionLevel.Fastest);
                         using var es = entry.Open();
                         es.Write(bytes, 0, bytes.Length);
@@ -157,17 +230,24 @@ namespace WordClient.Core.Services
 
             using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
 
-            var docXml = LoadXmlEntry(archive, "word/document.xml")
+            if (archive.Entries.Count > MaxZipEntries)
+            {
+                throw new InvalidDataException($"OpenXML archive contains too many entries ({archive.Entries.Count} > {MaxZipEntries}).");
+            }
+
+            var budget = new ArchiveReadBudget(MaxUncompressedBytes);
+
+            var docXml = LoadXmlEntry(archive, "word/document.xml", budget)
                 ?? throw new InvalidDataException("Invalid .docx/.dotx archive: missing word/document.xml.");
-            var stylesXml = LoadXmlEntry(archive, "word/styles.xml");
-            var numberingXml = LoadXmlEntry(archive, "word/numbering.xml");
-            var relsXml = LoadXmlEntry(archive, "word/_rels/document.xml.rels");
-            var coreXml = LoadXmlEntry(archive, "docProps/core.xml");
+            var stylesXml = LoadXmlEntry(archive, "word/styles.xml", budget);
+            var numberingXml = LoadXmlEntry(archive, "word/numbering.xml", budget);
+            var relsXml = LoadXmlEntry(archive, "word/_rels/document.xml.rels", budget);
+            var coreXml = LoadXmlEntry(archive, "docProps/core.xml", budget);
 
             var rels = ParseRelationships(relsXml);
             var numberingMap = ParseNumbering(numberingXml);
             var (stylesById, defaultFont, defaultFontSize) = ParseStyles(stylesXml);
-            var structureConfig = ParseStructureConfig(archive);
+            var structureConfig = ParseStructureConfig(archive, budget);
 
             var body = docXml.Root?.Element(W + "body")
                 ?? throw new InvalidDataException("Invalid word/document.xml: missing w:body.");
@@ -291,7 +371,7 @@ namespace WordClient.Core.Services
                             continue;
                         }
 
-                        var paraDto = ParseParagraph(pElem, sdtInfo, stylesById, numberingMap, rels, archive, usedStyleIds);
+                        var paraDto = ParseParagraph(pElem, sdtInfo, stylesById, numberingMap, rels, archive, budget, usedStyleIds);
                         if (hasExplicitPageBreak)
                         {
                             paraDto.PageBreakBefore = true;
@@ -332,7 +412,7 @@ namespace WordClient.Core.Services
                     insideTocField = false;
                     activeToc = null;
                     tableCounter++;
-                    var tableDto = ParseTable(child, $"Table{tableCounter}", stylesById, numberingMap, rels, archive, usedStyleIds);
+                    var tableDto = ParseTable(child, $"Table{tableCounter}", stylesById, numberingMap, rels, archive, budget, usedStyleIds);
                     blocks.Add(new DocumentBlockDto
                     {
                         Type = "table",
@@ -351,7 +431,7 @@ namespace WordClient.Core.Services
             if (sectionProps.Count > 0)
             {
                 primaryPageSetup = ParsePageSetup(sectionProps[0].SectPr);
-                primaryHeadersFooters = ParseHeadersFooters(sectionProps[0].SectPr, rels, archive, stylesById, numberingMap, usedStyleIds);
+                primaryHeadersFooters = ParseHeadersFooters(sectionProps[0].SectPr, rels, archive, budget, stylesById, numberingMap, usedStyleIds);
 
                 for (int i = 0; i < sectionProps.Count - 1; i++)
                 {
@@ -360,7 +440,7 @@ namespace WordClient.Core.Services
                     {
                         var nextSectPr = sectionProps[i + 1].SectPr;
                         breakBlock.PageSetup = ParsePageSetup(nextSectPr);
-                        breakBlock.HeadersFooters = ParseHeadersFooters(nextSectPr, rels, archive, stylesById, numberingMap, usedStyleIds);
+                        breakBlock.HeadersFooters = ParseHeadersFooters(nextSectPr, rels, archive, budget, stylesById, numberingMap, usedStyleIds);
                     }
                 }
             }
@@ -492,6 +572,7 @@ namespace WordClient.Core.Services
             Dictionary<string, Dictionary<int, NumberingLevelInfo>> numberingMap,
             Dictionary<string, string> rels,
             ZipArchive archive,
+            ArchiveReadBudget budget,
             HashSet<string> usedStyleIds)
         {
             var pPr = pElem.Element(W + "pPr");
@@ -504,7 +585,7 @@ namespace WordClient.Core.Services
             var resolvedStyle = ResolveEffectiveStyle(styleId, stylesById);
             string styleName = !string.IsNullOrWhiteSpace(resolvedStyle?.Name) ? resolvedStyle!.Name : "Normal";
 
-            var runs = ExtractRuns(pElem, rels, archive);
+            var runs = ExtractRuns(pElem, rels, archive, budget);
             var fullText = string.Concat(runs.Select(r => r.Text));
 
             if (sdtInfo != null && string.IsNullOrWhiteSpace(sdtInfo.PlaceholderText) && !string.IsNullOrWhiteSpace(fullText))
@@ -582,7 +663,7 @@ namespace WordClient.Core.Services
             };
         }
 
-        private static List<TextRunDto> ExtractRuns(XElement pElem, Dictionary<string, string> rels, ZipArchive archive)
+        private static List<TextRunDto> ExtractRuns(XElement pElem, Dictionary<string, string> rels, ZipArchive archive, ArchiveReadBudget budget)
         {
             var rawRuns = new List<TextRunDto>();
             bool insideFieldInstr = false;
@@ -696,7 +777,7 @@ namespace WordClient.Core.Services
                     }
                     else if (child.Name == W + "drawing")
                     {
-                        var img = ExtractImageFromDrawing(child, rels, archive);
+                        var img = ExtractImageFromDrawing(child, rels, archive, budget);
                         if (img != null)
                         {
                             rawRuns.Add(new TextRunDto { Image = img });
@@ -704,7 +785,7 @@ namespace WordClient.Core.Services
                     }
                     else if (child.Name == W + "pict")
                     {
-                        var img = ExtractImageFromPict(child, rels, archive);
+                        var img = ExtractImageFromPict(child, rels, archive, budget);
                         if (img != null)
                         {
                             rawRuns.Add(new TextRunDto { Image = img });
@@ -757,7 +838,7 @@ namespace WordClient.Core.Services
             }
         }
 
-        private static EmbeddedImageDto? ExtractImageFromDrawing(XElement drawingElem, Dictionary<string, string> rels, ZipArchive archive)
+        private static EmbeddedImageDto? ExtractImageFromDrawing(XElement drawingElem, Dictionary<string, string> rels, ZipArchive archive, ArchiveReadBudget budget)
         {
             var blip = drawingElem.Descendants(A + "blip").FirstOrDefault();
             var embedId = (string?)blip?.Attribute(R + "embed") ?? (string?)blip?.Attribute(R + "link");
@@ -768,13 +849,7 @@ namespace WordClient.Core.Services
             var entry = archive.GetEntry(entryPath);
             if (entry == null) return null;
 
-            byte[] bytes;
-            using (var es = entry.Open())
-            using (var ms = new MemoryStream())
-            {
-                es.CopyTo(ms);
-                bytes = ms.ToArray();
-            }
+            var bytes = budget.ReadEntryBytes(entry);
 
             // Read extent (cx, cy in EMUs: 1 pt = 12700 EMUs)
             var extent = drawingElem.Descendants(Wp + "extent").FirstOrDefault();
@@ -795,7 +870,7 @@ namespace WordClient.Core.Services
             };
         }
 
-        private static EmbeddedImageDto? ExtractImageFromPict(XElement pictElem, Dictionary<string, string> rels, ZipArchive archive)
+        private static EmbeddedImageDto? ExtractImageFromPict(XElement pictElem, Dictionary<string, string> rels, ZipArchive archive, ArchiveReadBudget budget)
         {
             var imageData = pictElem.Descendants(Vml + "imagedata").FirstOrDefault();
             var relId = (string?)imageData?.Attribute(R + "id") ?? (string?)imageData?.Attribute(R + "embed");
@@ -806,13 +881,7 @@ namespace WordClient.Core.Services
             var entry = archive.GetEntry(entryPath);
             if (entry == null) return null;
 
-            byte[] bytes;
-            using (var es = entry.Open())
-            using (var ms = new MemoryStream())
-            {
-                es.CopyTo(ms);
-                bytes = ms.ToArray();
-            }
+            var bytes = budget.ReadEntryBytes(entry);
 
             var shapeStyle = (string?)pictElem.Descendants(Vml + "shape").FirstOrDefault()?.Attribute("style") ?? string.Empty;
             double? widthPt = ParseCssPtFromStyle(shapeStyle, "width");
@@ -846,7 +915,7 @@ namespace WordClient.Core.Services
         private static double? ParseCssPtFromStyle(string style, string propName)
         {
             if (string.IsNullOrWhiteSpace(style)) return null;
-            var m = Regex.Match(style, $@"(?:^|;)\s*{propName}\s*:\s*([\d.]+)\s*(pt|in|cm|mm|px)", RegexOptions.IgnoreCase);
+            var m = Regex.Match(style, $@"(?:^|;)\s*{propName}\s*:\s*([\d.]+)\s*(pt|in|cm|mm|px)", RegexOptions.IgnoreCase, RegexTimeout);
             if (!m.Success || !double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
                 return null;
 
@@ -868,6 +937,7 @@ namespace WordClient.Core.Services
             Dictionary<string, Dictionary<int, NumberingLevelInfo>> numberingMap,
             Dictionary<string, string> rels,
             ZipArchive archive,
+            ArchiveReadBudget budget,
             HashSet<string> usedStyleIds)
         {
             var tblPr = tblElem.Element(W + "tblPr");
@@ -946,7 +1016,7 @@ namespace WordClient.Core.Services
                         {
                             foreach (var (pElem, innerSdt) in UnwrapParagraphAndSdt(child))
                             {
-                                var pDto = ParseParagraph(pElem, innerSdt ?? sdtInfo, stylesById, numberingMap, rels, archive, usedStyleIds);
+                                var pDto = ParseParagraph(pElem, innerSdt ?? sdtInfo, stylesById, numberingMap, rels, archive, budget, usedStyleIds);
                                 cellParagraphs.Add(pDto);
                             }
                         }
@@ -1073,6 +1143,7 @@ namespace WordClient.Core.Services
             XElement sectPr,
             Dictionary<string, string> rels,
             ZipArchive archive,
+            ArchiveReadBudget budget,
             Dictionary<string, RawStyleInfo> stylesById,
             Dictionary<string, Dictionary<int, NumberingLevelInfo>> numberingMap,
             HashSet<string> usedStyleIds)
@@ -1084,7 +1155,7 @@ namespace WordClient.Core.Services
             {
                 var type = (string?)hRef.Attribute(W + "type") ?? "default";
                 var rId = (string?)hRef.Attribute(R + "id");
-                var content = ParseHeaderFooterPart(rId, rels, archive, stylesById, numberingMap, usedStyleIds);
+                var content = ParseHeaderFooterPart(rId, rels, archive, budget, stylesById, numberingMap, usedStyleIds);
                 if (content == null) continue;
 
                 if (string.Equals(type, "first", StringComparison.OrdinalIgnoreCase))
@@ -1103,7 +1174,7 @@ namespace WordClient.Core.Services
             {
                 var type = (string?)fRef.Attribute(W + "type") ?? "default";
                 var rId = (string?)fRef.Attribute(R + "id");
-                var content = ParseHeaderFooterPart(rId, rels, archive, stylesById, numberingMap, usedStyleIds);
+                var content = ParseHeaderFooterPart(rId, rels, archive, budget, stylesById, numberingMap, usedStyleIds);
                 if (content == null) continue;
 
                 if (string.Equals(type, "first", StringComparison.OrdinalIgnoreCase))
@@ -1125,6 +1196,7 @@ namespace WordClient.Core.Services
             string? rId,
             Dictionary<string, string> rels,
             ZipArchive archive,
+            ArchiveReadBudget budget,
             Dictionary<string, RawStyleInfo> stylesById,
             Dictionary<string, Dictionary<int, NumberingLevelInfo>> numberingMap,
             HashSet<string> usedStyleIds)
@@ -1133,14 +1205,14 @@ namespace WordClient.Core.Services
                 return null;
 
             var entryPath = NormalizeWordTargetPath(target);
-            var xml = LoadXmlEntry(archive, entryPath);
+            var xml = LoadXmlEntry(archive, entryPath, budget);
             if (xml?.Root == null) return null;
 
             // Load relationships specific to this header/footer part (e.g. word/_rels/header1.xml.rels)
             // so images embedded inside headers/footers resolve properly.
             var partFileName = Path.GetFileName(entryPath);
             var partRelsPath = $"word/_rels/{partFileName}.rels";
-            var partRels = ParseRelationships(LoadXmlEntry(archive, partRelsPath));
+            var partRels = ParseRelationships(LoadXmlEntry(archive, partRelsPath, budget));
             var effectiveRels = partRels.Count > 0 ? partRels : rels;
 
             var hfBlocks = new List<DocumentBlockDto>();
@@ -1153,14 +1225,14 @@ namespace WordClient.Core.Services
                 if (child.Name == W + "tbl")
                 {
                     tblIdx++;
-                    var tbl = ParseTable(child, $"HeaderFooterTable{tblIdx}", stylesById, numberingMap, effectiveRels, archive, usedStyleIds);
+                    var tbl = ParseTable(child, $"HeaderFooterTable{tblIdx}", stylesById, numberingMap, effectiveRels, archive, budget, usedStyleIds);
                     hfBlocks.Add(new DocumentBlockDto { Type = "table", Table = tbl });
                 }
                 else if (child.Name == W + "p" || child.Name == W + "sdt")
                 {
                     foreach (var (pElem, sdtInfo) in UnwrapParagraphAndSdt(child))
                     {
-                        var para = ParseParagraph(pElem, sdtInfo, stylesById, numberingMap, effectiveRels, archive, usedStyleIds);
+                        var para = ParseParagraph(pElem, sdtInfo, stylesById, numberingMap, effectiveRels, archive, budget, usedStyleIds);
                         bool hasPageField = para.Runs?.Any(r =>
                             !string.IsNullOrWhiteSpace(r.FieldCode)
                             && r.FieldCode!.IndexOf("PAGE", StringComparison.OrdinalIgnoreCase) >= 0) == true;
@@ -1444,14 +1516,16 @@ namespace WordClient.Core.Services
             };
         }
 
-        private static TemplateStructureConfigDto? ParseStructureConfig(ZipArchive archive)
+        private static TemplateStructureConfigDto? ParseStructureConfig(ZipArchive archive, ArchiveReadBudget budget)
         {
             var entry = archive.GetEntry("word/udata/data.json");
             if (entry == null) return null;
 
             try
             {
-                using var sr = new StreamReader(entry.Open(), Encoding.UTF8);
+                var bytes = budget.ReadEntryBytes(entry);
+                using var ms = new MemoryStream(bytes, writable: false);
+                using var sr = new StreamReader(ms, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
                 var json = sr.ReadToEnd();
                 using var doc = JsonDocument.Parse(json);
                 var config = new TemplateStructureConfigDto();
@@ -1487,6 +1561,10 @@ namespace WordClient.Core.Services
                 }
 
                 return config.Partitions.Count > 0 || config.PictureNumberingMode.HasValue ? config : null;
+            }
+            catch (InvalidDataException)
+            {
+                throw;
             }
             catch
             {
@@ -1643,7 +1721,7 @@ namespace WordClient.Core.Services
         {
             int upper = 1;
             int lower = 3;
-            var m = Regex.Match(instr, @"\\o\s*""?(\d+)\s*-\s*(\d+)""?", RegexOptions.IgnoreCase);
+            var m = Regex.Match(instr, @"\\o\s*""?(\d+)\s*-\s*(\d+)""?", RegexOptions.IgnoreCase, RegexTimeout);
             if (m.Success)
             {
                 int.TryParse(m.Groups[1].Value, out upper);
@@ -1944,12 +2022,22 @@ namespace WordClient.Core.Services
             return "NextPage";
         }
 
-        private static XDocument? LoadXmlEntry(ZipArchive archive, string entryPath)
+        private static XDocument? LoadXmlEntry(ZipArchive archive, string entryPath, ArchiveReadBudget budget)
         {
             var entry = archive.GetEntry(entryPath);
             if (entry == null) return null;
-            using var s = entry.Open();
-            return XDocument.Load(s);
+
+            var bytes = budget.ReadEntryBytes(entry);
+            try
+            {
+                using var ms = new MemoryStream(bytes, writable: false);
+                using var reader = XmlReader.Create(ms, CreateSafeXmlReaderSettings(MaxXmlPartChars));
+                return XDocument.Load(reader);
+            }
+            catch (XmlException ex)
+            {
+                throw new InvalidDataException($"Invalid or unsafe XML in '{entryPath}': {ex.Message}", ex);
+            }
         }
 
         private static string NormalizeWordTargetPath(string target)

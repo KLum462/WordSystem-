@@ -60,6 +60,11 @@ namespace WordServer.Api.Services
                 return ServiceResult<TemplateDto>.BadRequest("Template ID cannot be empty.");
             }
 
+            if (!ValidationRules.IsValidSafeId(id))
+            {
+                return ServiceResult<TemplateDto>.BadRequest(ValidationRules.SafeIdErrorMessage);
+            }
+
             var entity = await _db.Templates.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id);
             if (entity == null)
             {
@@ -100,10 +105,24 @@ namespace WordServer.Api.Services
             {
                 dto.Id = $"tpl-{Guid.NewGuid().ToString("N").Substring(0, 8)}";
             }
+            else if (!ValidationRules.IsValidSafeId(dto.Id))
+            {
+                return ServiceResult<TemplateDto>.BadRequest(ValidationRules.SafeIdErrorMessage);
+            }
 
             if (string.IsNullOrWhiteSpace(dto.Name))
             {
                 return ServiceResult<TemplateDto>.BadRequest("Template Name is required.");
+            }
+
+            if (dto.Name.Length > ValidationRules.MaxTitleOrNameLength)
+            {
+                return ServiceResult<TemplateDto>.BadRequest($"Template Name must not exceed {ValidationRules.MaxTitleOrNameLength} characters.");
+            }
+
+            if (dto.Description != null && dto.Description.Length > ValidationRules.MaxDescriptionLength)
+            {
+                return ServiceResult<TemplateDto>.BadRequest($"Template Description must not exceed {ValidationRules.MaxDescriptionLength} characters.");
             }
 
             if (await _db.Templates.AnyAsync(t => t.Id == dto.Id))
@@ -164,6 +183,21 @@ namespace WordServer.Api.Services
                 return ServiceResult<TemplateDto>.BadRequest("Only .docx and .dotx Word template files are supported.");
             }
 
+            if (!string.IsNullOrWhiteSpace(id) && !ValidationRules.IsValidSafeId(id.Trim()))
+            {
+                return ServiceResult<TemplateDto>.BadRequest(ValidationRules.SafeIdErrorMessage);
+            }
+
+            if (!string.IsNullOrEmpty(name) && name.Trim().Length > ValidationRules.MaxTitleOrNameLength)
+            {
+                return ServiceResult<TemplateDto>.BadRequest($"Template Name must not exceed {ValidationRules.MaxTitleOrNameLength} characters.");
+            }
+
+            if (!string.IsNullOrEmpty(description) && description.Trim().Length > ValidationRules.MaxDescriptionLength)
+            {
+                return ServiceResult<TemplateDto>.BadRequest($"Template Description must not exceed {ValidationRules.MaxDescriptionLength} characters.");
+            }
+
             if (categoryId.HasValue && !await _db.TemplateCategories.AnyAsync(c => c.Id == categoryId.Value))
             {
                 return ServiceResult<TemplateDto>.BadRequest($"Template category #{categoryId.Value} does not exist.");
@@ -221,6 +255,21 @@ namespace WordServer.Api.Services
                 return ServiceResult<TemplateDto>.BadRequest("Invalid template update parameters.");
             }
 
+            if (!ValidationRules.IsValidSafeId(id))
+            {
+                return ServiceResult<TemplateDto>.BadRequest(ValidationRules.SafeIdErrorMessage);
+            }
+
+            if (!string.IsNullOrEmpty(dto.Name) && dto.Name.Length > ValidationRules.MaxTitleOrNameLength)
+            {
+                return ServiceResult<TemplateDto>.BadRequest($"Template Name must not exceed {ValidationRules.MaxTitleOrNameLength} characters.");
+            }
+
+            if (dto.Description != null && dto.Description.Length > ValidationRules.MaxDescriptionLength)
+            {
+                return ServiceResult<TemplateDto>.BadRequest($"Template Description must not exceed {ValidationRules.MaxDescriptionLength} characters.");
+            }
+
             var entity = await _db.Templates.FirstOrDefaultAsync(t => t.Id == id);
             if (entity == null)
             {
@@ -265,6 +314,11 @@ namespace WordServer.Api.Services
                 return ServiceResult<TemplateDto>.BadRequest("Template ID cannot be empty.");
             }
 
+            if (!ValidationRules.IsValidSafeId(id))
+            {
+                return ServiceResult<TemplateDto>.BadRequest(ValidationRules.SafeIdErrorMessage);
+            }
+
             var entity = await _db.Templates.FirstOrDefaultAsync(t => t.Id == id);
             if (entity == null)
             {
@@ -290,6 +344,11 @@ namespace WordServer.Api.Services
             if (string.IsNullOrWhiteSpace(id))
             {
                 return ServiceResult<bool>.BadRequest("Template ID cannot be empty.");
+            }
+
+            if (!ValidationRules.IsValidSafeId(id))
+            {
+                return ServiceResult<bool>.BadRequest(ValidationRules.SafeIdErrorMessage);
             }
 
             var entity = await _db.Templates.FirstOrDefaultAsync(t => t.Id == id);

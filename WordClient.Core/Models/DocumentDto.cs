@@ -1,13 +1,19 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
 
 namespace WordClient.Core.Models
 {
     public class DocumentDto
     {
+        [StringLength(ValidationRules.MaxIdLength)]
+        [RegularExpression(ValidationRules.SafeIdPattern, ErrorMessage = ValidationRules.SafeIdErrorMessage)]
         public string Id { get; set; } = string.Empty;
+
+        [StringLength(ValidationRules.MaxTitleOrNameLength)]
         public string Title { get; set; } = string.Empty;
+
         public DocumentMetadataDto Metadata { get; set; } = new DocumentMetadataDto();
         public DocumentContentDto Content { get; set; } = new DocumentContentDto();
         public DocumentSettingsDto Settings { get; set; } = new DocumentSettingsDto();
@@ -15,9 +21,14 @@ namespace WordClient.Core.Models
 
     public class DocumentMetadataDto
     {
+        [StringLength(ValidationRules.MaxTitleOrNameLength)]
         public string Author { get; set; } = string.Empty;
+
         public string CreatedAt { get; set; } = string.Empty;
+
+        [StringLength(ValidationRules.MaxDescriptionLength)]
         public string? Description { get; set; }
+
         public int? Version { get; set; } = 1;
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

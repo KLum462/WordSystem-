@@ -325,8 +325,6 @@ namespace WordClient.Core.Services
                     $"File '{fileInfo.Name}' ({fileInfo.Length / 1024.0 / 1024.0:F2} MB) exceeds maximum allowed limit of {_config.MaxFileSizeBytes / 1024.0 / 1024.0:F0} MB.");
             }
 
-            ClientLogger.LogInfo($"Uploading .docx file '{fileInfo.Name}' ({fileInfo.Length / 1024.0:F1} KB) to server...");
-
             byte[] fileBytes;
             using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             using (var ms = new MemoryStream())
@@ -335,18 +333,44 @@ namespace WordClient.Core.Services
                 fileBytes = ms.ToArray();
             }
 
-            var multipart = new MultipartFormDataContent();
-            var fileContent = new ByteArrayContent(fileBytes);
-            fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
-            multipart.Add(fileContent, "file", fileInfo.Name);
+            return await UploadDocumentBytesAsync(fileBytes, fileInfo.Name);
+        }
 
-            var request = new HttpRequestMessage(HttpMethod.Post, "api/documents/upload")
+        public async Task<DocumentUploadResponse> UploadDocumentBytesAsync(byte[] bytes, string fileName)
+        {
+            if (bytes == null || bytes.Length == 0)
+                throw new ArgumentException("Document content cannot be empty.", nameof(bytes));
+
+            if (string.IsNullOrWhiteSpace(fileName))
+                throw new ArgumentException("File name cannot be empty.", nameof(fileName));
+
+            var safeFileName = Path.GetFileName(fileName.Trim());
+            var extension = Path.GetExtension(safeFileName);
+            if (!string.Equals(extension, ".docx", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Only .docx files can be uploaded to the server.");
+            }
+
+            if (bytes.Length > _config.MaxFileSizeBytes)
+            {
+                throw new InvalidOperationException(
+                    $"File '{safeFileName}' ({bytes.Length / 1024.0 / 1024.0:F2} MB) exceeds maximum allowed limit of {_config.MaxFileSizeBytes / 1024.0 / 1024.0:F0} MB.");
+            }
+
+            ClientLogger.LogInfo($"Uploading .docx file '{safeFileName}' ({bytes.Length / 1024.0:F1} KB) to server...");
+
+            using var multipart = new MultipartFormDataContent();
+            var fileContent = new ByteArrayContent(bytes);
+            fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+            multipart.Add(fileContent, "file", safeFileName);
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/documents/upload")
             {
                 Content = multipart
             };
             AddApiKeyHeader(request);
 
-            var response = await SendWithRetryAsync(request);
+            using var response = await SendWithRetryAsync(request);
             if (!response.IsSuccessStatusCode)
             {
                 var err = await response.Content.ReadAsStringAsync();

@@ -199,7 +199,14 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
-app.Run();
+try
+{
+    app.Run();
+}
+finally
+{
+    Log.CloseAndFlush();
+}
 
 // Required for WebApplicationFactory in integration tests
 public partial class Program { }

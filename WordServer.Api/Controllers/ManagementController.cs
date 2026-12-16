@@ -63,7 +63,7 @@ namespace WordServer.Api.Controllers
 
             if (await _db.Users.AnyAsync(u => u.ApiKey == apiKey))
             {
-                return Conflict(new ErrorResponse { Error = "Specified  is already assigned to another user." });
+                return Conflict(new ErrorResponse { Error = "Specified API key is already assigned to another user." });
             }
 
             var user = new UserEntity
@@ -186,17 +186,38 @@ namespace WordServer.Api.Controllers
                 return BadRequest(new ErrorResponse { Error = "DocumentId and Comment are required." });
             }
 
+            var docId = request.DocumentId.Trim();
+            if (!ValidationRules.IsValidSafeId(docId))
+            {
+                return BadRequest(new ErrorResponse { Error = ValidationRules.SafeIdErrorMessage });
+            }
+
+            var trimmedComment = request.Comment.Trim();
+            if (trimmedComment.Length > ValidationRules.MaxCommentLength)
+            {
+                return BadRequest(new ErrorResponse { Error = $"Comment must not exceed {ValidationRules.MaxCommentLength} characters." });
+            }
+
+            bool targetExists = await _db.Documents.AnyAsync(d => d.Id == docId)
+                                || await _db.Templates.AnyAsync(t => t.Id == docId);
+            if (!targetExists)
+            {
+                return NotFound(new ErrorResponse { Error = $"Document or template '{docId}' was not found." });
+            }
+
             var authUser = HttpContext.Items.TryGetValue(ApiKeyMiddleware.AuthenticatedUserItemKey, out var uObj)
                 ? uObj as UserEntity
                 : null;
 
+            var author = authUser != null
+                ? (!string.IsNullOrWhiteSpace(authUser.FullName) ? authUser.FullName : authUser.Username)
+                : (!string.IsNullOrWhiteSpace(request.Author) ? request.Author.Trim() : "Unknown");
+
             var comment = new DocumentCommentEntity
             {
-                DocumentId = request.DocumentId.Trim(),
-                Author = !string.IsNullOrWhiteSpace(request.Author)
-                    ? request.Author.Trim()
-                    : authUser?.FullName ?? authUser?.Username ?? "Unknown",
-                Comment = request.Comment.Trim(),
+                DocumentId = docId,
+                Author = author,
+                Comment = trimmedComment,
                 Resolved = false,
                 CreatedAt = DateTime.UtcNow
             };

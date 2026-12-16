@@ -332,27 +332,18 @@ namespace WordVstoAddIn
                 string uploadNote = string.Empty;
                 if (options.UploadDocxFile)
                 {
-                    string? uploadPath = fileInfo.FullPath;
-                    string? tempPath = null;
-                    try
-                    {
-                        if (string.IsNullOrWhiteSpace(uploadPath) || !uploadPath!.EndsWith(".docx", StringComparison.OrdinalIgnoreCase))
-                        {
-                            tempPath = Path.Combine(Path.GetTempPath(), $"word_upload_{DateTime.UtcNow:yyyyMMddHHmmss}.docx");
-                            wordService.SaveActiveDocumentAs(tempPath);
-                            uploadPath = tempPath;
-                        }
+                    var extractedDoc = wordService.ExtractDocumentStructure();
+                    var docxBytes = OpenXmlDocumentExporter.ExportToBytes(extractedDoc);
 
-                        var uploaded = await api.UploadDocumentFileAsync(uploadPath);
-                        uploadNote = $"\r\nФайл .docx загружен на сервер: {uploaded.RelativePath} ({uploaded.SizeBytes} байт).";
-                    }
-                    finally
+                    var baseName = Path.GetFileNameWithoutExtension(fileInfo.Name);
+                    if (string.IsNullOrWhiteSpace(baseName))
                     {
-                        if (tempPath != null && File.Exists(tempPath))
-                        {
-                            try { File.Delete(tempPath); } catch { }
-                        }
+                        baseName = $"word_upload_{DateTime.UtcNow:yyyyMMddHHmmss}";
                     }
+
+                    var uploadFileName = $"{baseName}.docx";
+                    var uploaded = await api.UploadDocumentBytesAsync(docxBytes, uploadFileName);
+                    uploadNote = $"\r\nФайл .docx загружен на сервер: {uploaded.RelativePath} ({uploaded.SizeBytes} байт).";
                 }
 
                 MessageBox.Show(
