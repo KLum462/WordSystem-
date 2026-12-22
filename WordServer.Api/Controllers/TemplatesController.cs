@@ -1,11 +1,15 @@
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using WordClient.Core.Models;
+using WordServer.Api.Data.Entities;
+using WordServer.Api.Middleware;
 using WordServer.Api.Services;
 
 namespace WordServer.Api.Controllers
 {
+    [Authorize]
     [ApiController]
     [Route("api/[controller]")]
     [Route("api/template")]
@@ -17,6 +21,11 @@ namespace WordServer.Api.Controllers
         {
             _templateService = templateService;
         }
+
+        private UserEntity? CurrentUser =>
+            HttpContext.Items.TryGetValue(ApiKeyAuthenticationHandler.AuthenticatedUserItemKey, out var uObj)
+                ? uObj as UserEntity
+                : null;
 
         [HttpGet]
         public async Task<IActionResult> GetAllTemplates(
@@ -41,6 +50,18 @@ namespace WordServer.Api.Controllers
             if (!result.IsSuccess || result.Value == null)
             {
                 return StatusCode(result.StatusCode, new ErrorResponse { Error = result.Error ?? "Export failed." });
+            }
+
+            return File(result.Value.Bytes, result.Value.ContentType, result.Value.FileName);
+        }
+
+        [HttpPost("{id}/batch-generate")]
+        public async Task<IActionResult> BatchGenerateZip(string id, [FromBody] BatchGenerateRequest? request)
+        {
+            var result = await _templateService.BatchGenerateZipAsync(id, request, CurrentUser);
+            if (!result.IsSuccess || result.Value == null)
+            {
+                return StatusCode(result.StatusCode, new ErrorResponse { Error = result.Error ?? "Batch generation failed." });
             }
 
             return File(result.Value.Bytes, result.Value.ContentType, result.Value.FileName);
@@ -105,6 +126,7 @@ namespace WordServer.Api.Controllers
             return ToActionResult(result);
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteTemplate(string id)
         {

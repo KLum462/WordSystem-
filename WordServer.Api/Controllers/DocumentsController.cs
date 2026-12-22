@@ -1,4 +1,5 @@
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using WordClient.Core.Models;
@@ -8,6 +9,7 @@ using WordServer.Api.Services;
 
 namespace WordServer.Api.Controllers
 {
+    [Authorize]
     [ApiController]
     [Route("api/[controller]")]
     public class DocumentsController : ControllerBase
@@ -21,7 +23,7 @@ namespace WordServer.Api.Controllers
         }
 
         private UserEntity? CurrentUser =>
-            HttpContext.Items.TryGetValue(ApiKeyMiddleware.AuthenticatedUserItemKey, out var uObj)
+            HttpContext.Items.TryGetValue(ApiKeyAuthenticationHandler.AuthenticatedUserItemKey, out var uObj)
                 ? uObj as UserEntity
                 : null;
 
@@ -75,7 +77,7 @@ namespace WordServer.Api.Controllers
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteDocument(string id)
         {
-            var result = await _documentService.DeleteAsync(id);
+            var result = await _documentService.DeleteAsync(id, CurrentUser);
             return result.IsSuccess
                 ? NoContent()
                 : StatusCode(result.StatusCode, new ErrorResponse { Error = result.Error ?? "Delete failed." });
@@ -85,6 +87,13 @@ namespace WordServer.Api.Controllers
         public async Task<IActionResult> RestoreDocumentVersion(string id, int versionNumber)
         {
             var result = await _documentService.RestoreVersionAsync(id, versionNumber, CurrentUser);
+            return ToActionResult(result);
+        }
+
+        [HttpGet("{id}/versions/{v1:int}/diff/{v2:int}")]
+        public async Task<IActionResult> DiffDocumentVersions(string id, int v1, int v2)
+        {
+            var result = await _documentService.GetVersionDiffAsync(id, v1, v2);
             return ToActionResult(result);
         }
 

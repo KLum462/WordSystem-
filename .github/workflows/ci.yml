@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master, develop ]
+  pull_request:
+    branches: [ main, master, develop ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build & Test (.NET 8)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Restore cross-platform projects
+        run: |
+          dotnet restore WordServer.Api/WordServer.Api.csproj
+          dotnet restore WordServer.Tests/WordServer.Tests.csproj
+
+      - name: Build WordServer.Api and WordServer.Tests
+        run: |
+          dotnet build WordServer.Api/WordServer.Api.csproj --configuration Release --no-restore
+          dotnet build WordServer.Tests/WordServer.Tests.csproj --configuration Release --no-restore
+
+      - name: Run unit and integration tests
+        run: dotnet test WordServer.Tests/WordServer.Tests.csproj --configuration Release --no-build --verbosity normal
+
+  docker-build:
+    name: Docker Image Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build WordServer Docker image
+        run: docker build --file Dockerfile --tag wordsystem-api:ci .

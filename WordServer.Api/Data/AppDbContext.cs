@@ -59,7 +59,8 @@ namespace WordServer.Api.Data
             {
                 entity.HasKey(e => e.Id);
                 entity.HasIndex(e => e.Username).IsUnique();
-                entity.HasIndex(e => e.ApiKey).IsUnique();
+                entity.HasIndex(e => e.ApiKeyPrefix);
+                entity.HasIndex(e => e.ApiKeyHash).IsUnique();
             });
 
             modelBuilder.Entity<DocumentVersionEntity>(entity =>

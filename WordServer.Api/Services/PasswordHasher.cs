@@ -9,6 +9,12 @@ namespace WordServer.Api.Services
         private const int KeySize = 32;
         private const int Iterations = 100_000;
 
+        /// <summary>
+        /// Pre-computed valid PBKDF2 hash used for constant-time verification when a user does not exist,
+        /// preventing timing side-channel user enumeration.
+        /// </summary>
+        public static readonly string DummyHash = HashPassword("DummyPasswordForTimingMitigation!2026");
+
         public static string HashPassword(string password)
         {
             if (string.IsNullOrEmpty(password))

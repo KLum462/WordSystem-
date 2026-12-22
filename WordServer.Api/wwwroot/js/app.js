@@ -2,6 +2,9 @@
   const STORAGE_KEY = "wordsystem_web_session";
   const ZOOM_LEVELS = [75, 90, 100, 115, 130];
   const MAX_IMPORT_BYTES = 104_857_600; // 100 MB
+  const BASE64_DISPLAY_LIMIT = 200;
+  const CC_DEBOUNCE_MS = 150;
+  const MAX_LATEX_DEPTH = 32;
 
   const state = {
     apiKey: "",
@@ -20,6 +23,7 @@
     activePara: null, // { para, pEl, editSpan }
     ccDraft: null, // live draft while filling Content Controls form outside full edit mode
     ccDirty: false,
+    jsonDirty: true,
     viewMode: "visual", // "visual" | "json"
     jsonSubMode: "full", // "full" | "columns"
     inspTab: "passport", // "passport" | "check" | "history"
@@ -27,11 +31,17 @@
     showFields: true,
     showHeadersFooters: true,
     versions: [],
-    comments: []
+    comments: [],
+    diffData: null,
+    batchMode: "json", // "json" | "csv"
+    batchRows: []
   };
 
   let searchTimer = null;
   let toastTimer = null;
+  let ccRenderTimer = null;
+  let listAbortController = null;
+  let itemAbortController = null;
 
   // DOM references
   const authSection = document.getElementById("authSection");
@@ -128,6 +138,7 @@
   const inspCategoryRow = document.getElementById("inspCategoryRow");
   const inspCategorySelect = document.getElementById("inspCategorySelect");
   const createDocFromTplBtn = document.getElementById("createDocFromTplBtn");
+  const batchGenerateBtn = document.getElementById("batchGenerateBtn");
   const deleteItemBtn = document.getElementById("deleteItemBtn");
   const inspMetaList = document.getElementById("inspMetaList");
 
@@ -177,6 +188,45 @@
   const importError = document.getElementById("importError");
   const submitImportBtn = document.getElementById("submitImportBtn");
 
+  // Diff modal refs
+  const diffModal = document.getElementById("diffModal");
+  const closeDiffModalBtn = document.getElementById("closeDiffModalBtn");
+  const closeDiffFooterBtn = document.getElementById("closeDiffFooterBtn");
+  const diffModalTitle = document.getElementById("diffModalTitle");
+  const diffModalSubtitle = document.getElementById("diffModalSubtitle");
+  const diffFromSelect = document.getElementById("diffFromSelect");
+  const diffToSelect = document.getElementById("diffToSelect");
+  const diffReloadBtn = document.getElementById("diffReloadBtn");
+  const diffOnlyChangesInput = document.getElementById("diffOnlyChangesInput");
+  const diffSummaryBar = document.getElementById("diffSummaryBar");
+  const diffModalBody = document.getElementById("diffModalBody");
+
+  // Batch Generate modal refs
+  const batchModal = document.getElementById("batchModal");
+  const closeBatchModalBtn = document.getElementById("closeBatchModalBtn");
+  const cancelBatchBtn = document.getElementById("cancelBatchBtn");
+  const batchForm = document.getElementById("batchForm");
+  const batchModalSubtitle = document.getElementById("batchModalSubtitle");
+  const batchFieldsBox = document.getElementById("batchFieldsBox");
+  const batchFieldsChips = document.getElementById("batchFieldsChips");
+  const batchTabJsonBtn = document.getElementById("batchTabJsonBtn");
+  const batchTabCsvBtn = document.getElementById("batchTabCsvBtn");
+  const batchPaneJson = document.getElementById("batchPaneJson");
+  const batchPaneCsv = document.getElementById("batchPaneCsv");
+  const batchJsonInput = document.getElementById("batchJsonInput");
+  const batchCsvDropZone = document.getElementById("batchCsvDropZone");
+  const batchCsvFileInput = document.getElementById("batchCsvFileInput");
+  const batchCsvFileInfo = document.getElementById("batchCsvFileInfo");
+  const batchDownloadSampleCsvBtn = document.getElementById("batchDownloadSampleCsvBtn");
+  const batchPreviewWrap = document.getElementById("batchPreviewWrap");
+  const batchPreviewCount = document.getElementById("batchPreviewCount");
+  const batchPreviewCols = document.getElementById("batchPreviewCols");
+  const batchPreviewTable = document.getElementById("batchPreviewTable");
+  const batchFileNameInput = document.getElementById("batchFileNameInput");
+  const batchRegisterDocsInput = document.getElementById("batchRegisterDocsInput");
+  const batchError = document.getElementById("batchError");
+  const submitBatchBtn = document.getElementById("submitBatchBtn");
+
   // Lightbox & Toast refs
   const toastEl = document.getElementById("toast");
   const imgLightbox = document.getElementById("imgLightbox");
@@ -221,13 +271,27 @@
     }));
   }
 
+  function abortPendingRequests() {
+    if (listAbortController) {
+      listAbortController.abort();
+      listAbortController = null;
+    }
+    if (itemAbortController) {
+      itemAbortController.abort();
+      itemAbortController = null;
+    }
+  }
+
   function clearSession() {
+    abortPendingRequests();
+    clearTimeout(ccRenderTimer);
     sessionStorage.removeItem(STORAGE_KEY);
     state.apiKey = "";
     state.user = null;
     state.items = [];
     state.selectedId = null;
     state.selectedItem = null;
+    state.jsonDirty = true;
     exitEditModeState();
     topbarDocContext.classList.add("hidden");
   }
@@ -275,12 +339,16 @@
     }
   }
 
-  async function loadCategoriesAndCounts() {
+  async function loadCategoriesAndCounts(opts = {}) {
+    const isUnfiltered = !state.search.trim() && !(state.mode === "templates" && state.categoryId);
+    const skipTemplates = Boolean(opts.skipActiveList && state.mode === "templates" && isUnfiltered);
+    const skipDocuments = Boolean(opts.skipActiveList && state.mode === "documents" && isUnfiltered);
+
     try {
       const [catResp, tplResp, docResp] = await Promise.all([
         apiFetch("/api/management/categories"),
-        apiFetch("/api/templates"),
-        apiFetch("/api/documents")
+        skipTemplates ? Promise.resolve(null) : apiFetch("/api/templates"),
+        skipDocuments ? Promise.resolve(null) : apiFetch("/api/documents")
       ]);
 
       if (catResp.ok) {
@@ -288,11 +356,11 @@
         state.categories = Array.isArray(cats) ? cats : [];
         renderCategoryOptions();
       }
-      if (tplResp.ok) {
+      if (tplResp && tplResp.ok) {
         const tpls = await tplResp.json();
         templatesCount.textContent = String(Array.isArray(tpls) ? tpls.length : 0);
       }
-      if (docResp.ok) {
+      if (docResp && docResp.ok) {
         const docs = await docResp.json();
         documentsCount.textContent = String(Array.isArray(docs) ? docs.length : 0);
       }
@@ -327,6 +395,13 @@
   }
 
   async function loadList(preferredId = null) {
+    if (listAbortController) {
+      listAbortController.abort();
+    }
+    const controller = new AbortController();
+    listAbortController = controller;
+    const { signal } = controller;
+
     itemsList.innerHTML = "";
     const loading = document.createElement("div");
     loading.className = "empty-note";
@@ -348,9 +423,11 @@
     const url = qs ? `${base}?${qs}` : base;
 
     try {
-      const resp = await apiFetch(url);
+      const resp = await apiFetch(url, { signal });
+      if (signal.aborted || listAbortController !== controller) return;
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
+      if (signal.aborted || listAbortController !== controller) return;
       state.items = Array.isArray(data) ? data : [];
 
       if (query) {
@@ -378,7 +455,7 @@
         clearSelectedCard();
       }
     } catch (err) {
-      if (err.message === "Unauthorized") return;
+      if (err.name === "AbortError" || signal.aborted || err.message === "Unauthorized") return;
       itemsList.innerHTML = "";
       const errEl = document.createElement("div");
       errEl.className = "empty-note";
@@ -388,10 +465,18 @@
   }
 
   function clearSelectedCard() {
+    if (itemAbortController) {
+      itemAbortController.abort();
+      itemAbortController = null;
+    }
+    clearTimeout(ccRenderTimer);
     state.selectedId = null;
     state.selectedItem = null;
     state.versions = [];
     state.comments = [];
+    state.jsonDirty = true;
+    jsonPre.innerHTML = "";
+    jsonColumnsContainer.innerHTML = "";
     exitEditModeState();
     documentCard.classList.add("hidden");
     cardPlaceholder.classList.remove("hidden");
@@ -471,8 +556,17 @@
       return;
     }
 
+    if (itemAbortController) {
+      itemAbortController.abort();
+    }
+    const controller = new AbortController();
+    itemAbortController = controller;
+    const { signal } = controller;
+
+    clearTimeout(ccRenderTimer);
     exitEditModeState();
     state.selectedId = id;
+    state.jsonDirty = true;
     checkResultsBox.classList.add("hidden");
     checkResultsBox.innerHTML = "";
     renderList();
@@ -482,13 +576,16 @@
       : `/api/documents/${encodeURIComponent(id)}`;
 
     try {
-      const resp = await apiFetch(url);
+      const resp = await apiFetch(url, { signal });
+      if (signal.aborted || itemAbortController !== controller) return;
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      state.selectedItem = await resp.json();
+      const fetchedItem = await resp.json();
+      if (signal.aborted || itemAbortController !== controller) return;
+      state.selectedItem = fetchedItem;
       renderSelectedItem();
-      await loadHistoryAndComments(id);
+      await loadHistoryAndComments(id, signal);
     } catch (err) {
-      if (err.message === "Unauthorized") return;
+      if (err.name === "AbortError" || signal.aborted || err.message === "Unauthorized") return;
       clearSelectedCard();
     }
   }
@@ -496,6 +593,7 @@
   function markDirty() {
     if (!state.isEditing) return;
     state.isDirty = true;
+    state.jsonDirty = true;
     dirtyBadge.classList.remove("hidden");
   }
 
@@ -839,6 +937,20 @@
     inspPaneHistory.classList.toggle("hidden", state.inspTab !== "history");
   }
 
+  function getJsonSnapshotItem() {
+    const item = getActiveItem();
+    if (!item) return null;
+    return (state.isEditing || state.ccDirty) ? syncDraftBeforeSave(deepClone(item)) : item;
+  }
+
+  function ensureJsonRendered() {
+    if (state.viewMode !== "json" || !state.jsonDirty) return;
+    const snapshot = getJsonSnapshotItem();
+    if (!snapshot) return;
+    renderJsonViews(snapshot);
+    state.jsonDirty = false;
+  }
+
   function renderSelectedItem() {
     const item = getActiveItem();
     if (!item) return;
@@ -855,7 +967,7 @@
 
     const { outline, stats } = renderPages(item);
     renderInspector(item, outline, stats);
-    renderJsonViews((state.isEditing || state.ccDirty) ? syncDraftBeforeSave(deepClone(item)) : item);
+    state.jsonDirty = true;
     applyEditControlsState();
     applyInspectorTab();
     applyViewMode();
@@ -926,6 +1038,34 @@
     return Array.from(map.values());
   }
 
+  function updateContentControlDom(ccKey, newValue) {
+    const allSlots = pagesHost.querySelectorAll("[data-cc-text-key]");
+    let matched = 0;
+    const term = state.search.trim();
+
+    for (const slot of allSlots) {
+      if (slot.dataset.ccTextKey !== ccKey) continue;
+      matched++;
+      const displayText = newValue || (state.isEditing ? "" : (slot.dataset.ccPlaceholder || ""));
+      if (state.isEditing || !term) {
+        slot.textContent = displayText;
+      } else {
+        slot.innerHTML = "";
+        appendHighlightedText(slot, displayText, term);
+      }
+    }
+
+    // Remove secondary text runs collapsed by updateParagraphTextLossless
+    const extraSlots = pagesHost.querySelectorAll("[data-cc-extra-key]");
+    for (const extra of extraSlots) {
+      if (extra.dataset.ccExtraKey === ccKey) {
+        extra.remove();
+      }
+    }
+
+    return matched > 0;
+  }
+
   function renderContentControlsForm(item) {
     const fields = collectContentControls(item);
     if (fields.length === 0) {
@@ -968,14 +1108,22 @@
         }
         if (state.isEditing) markDirty();
         else state.ccDirty = true;
+        state.jsonDirty = true;
 
-        // Re-render A4 sheets and JSON live without recreating inputs (preserves cursor focus)
-        renderPages(active);
-        applyFieldsVisibility();
-        applyHfVisibility();
-        if (state.viewMode === "json") {
-          renderJsonViews(syncDraftBeforeSave(deepClone(active)));
-        }
+        // Fast targeted DOM update of matching data-cc-key nodes without rebuilding all A4 pages
+        const updatedInPlace = updateContentControlDom(field.key, input.value);
+
+        clearTimeout(ccRenderTimer);
+        ccRenderTimer = setTimeout(() => {
+          if (!updatedInPlace) {
+            renderPages(active);
+            applyFieldsVisibility();
+            applyHfVisibility();
+          }
+          if (state.viewMode === "json") {
+            ensureJsonRendered();
+          }
+        }, CC_DEBOUNCE_MS);
       });
 
       wrap.appendChild(lbl);
@@ -1450,13 +1598,19 @@
       el.style.marginLeft = `${Math.min(p.leftIndentPt, 72)}pt`;
     }
 
+    const effectiveCc = p.contentControl || opts.inheritedCc || null;
+    const effectiveCcKey = effectiveCc ? (effectiveCc.alias || effectiveCc.tag || "").trim().toLowerCase() : "";
+    if (effectiveCcKey) {
+      el.dataset.ccKey = effectiveCcKey;
+    }
+
     const hasRuns = Array.isArray(p.runs) && p.runs.length > 0;
     const hasImages = hasRuns && p.runs.some(r => r.image && r.image.base64Data);
     const hasFields = hasRuns && p.runs.some(r => r.fieldCode);
     const hasMath = hasRuns && p.runs.some(r => r.mathLatex);
     const isEmpty = !hasRuns && !hasImages && !hasFields && !hasMath && (!p.text || !p.text.trim());
 
-    if (isEmpty && !p.contentControl && !opts.allowEdit) {
+    if (isEmpty && !effectiveCc && !opts.allowEdit) {
       el.classList.add("empty-para");
       return el;
     }
@@ -1492,10 +1646,14 @@
         ? ""
         : (p.text || "");
 
-      if ((!hasImages && !hasMath) || currentText.trim().length > 0) {
+      if ((!hasImages && !hasMath) || currentText.trim().length > 0 || effectiveCcKey) {
         const editSpan = document.createElement("span");
         editSpan.style.display = "inline-block";
         editSpan.style.minWidth = "24px";
+        if (effectiveCcKey) {
+          editSpan.dataset.ccTextKey = effectiveCcKey;
+          if (effectiveCc?.placeholderText) editSpan.dataset.ccPlaceholder = effectiveCc.placeholderText;
+        }
 
         const firstStyledRun = hasRuns ? p.runs.find(r => !r.image && !r.fieldCode && !r.mathLatex) : null;
         if (firstStyledRun) applyRunStyleToSpan(editSpan, firstStyledRun);
@@ -1514,9 +1672,34 @@
 
     const term = state.search.trim();
     if (hasRuns) {
+      let ccSlotAssigned = false;
       for (const run of p.runs) {
-        appendRun(target, run, term, pageCtx);
+        const span = appendRun(target, run, term, pageCtx);
+        if (effectiveCcKey && span && !run.image && !run.fieldCode && !run.mathLatex) {
+          if (!ccSlotAssigned) {
+            span.dataset.ccTextKey = effectiveCcKey;
+            if (effectiveCc?.placeholderText) span.dataset.ccPlaceholder = effectiveCc.placeholderText;
+            ccSlotAssigned = true;
+          } else {
+            span.dataset.ccExtraKey = effectiveCcKey;
+          }
+        }
       }
+      if (effectiveCcKey && !ccSlotAssigned) {
+        const slot = document.createElement("span");
+        slot.dataset.ccTextKey = effectiveCcKey;
+        if (effectiveCc?.placeholderText) slot.dataset.ccPlaceholder = effectiveCc.placeholderText;
+        const firstStyledRun = p.runs.find(r => !r.image && !r.fieldCode && !r.mathLatex);
+        if (firstStyledRun) applyRunStyleToSpan(slot, firstStyledRun);
+        appendHighlightedText(slot, p.text || effectiveCc?.placeholderText || "", term);
+        target.appendChild(slot);
+      }
+    } else if (effectiveCcKey) {
+      const slot = document.createElement("span");
+      slot.dataset.ccTextKey = effectiveCcKey;
+      if (effectiveCc?.placeholderText) slot.dataset.ccPlaceholder = effectiveCc.placeholderText;
+      appendHighlightedText(slot, p.text || effectiveCc?.placeholderText || "", term);
+      target.appendChild(slot);
     } else {
       appendHighlightedText(target, p.text || p.contentControl?.placeholderText || "", term);
     }
@@ -1527,8 +1710,9 @@
   function createContentControlWrapper(cc) {
     const wrap = document.createElement("span");
     wrap.className = "cc-wrap";
-    const label = cc.alias || cc.tag;
+    const label = (cc.alias || cc.tag || "").trim();
     if (label) {
+      wrap.dataset.ccKey = label.toLowerCase();
       const tag = document.createElement("span");
       tag.className = "cc-label";
       tag.textContent = label;
@@ -1641,25 +1825,29 @@
     return wrap;
   }
 
-  function parseLatexExpr(src) {
-    const parser = { s: String(src || ""), i: 0 };
-    return parseLatexSequence(parser, null);
+  function parseLatexExpr(src, depth = 0) {
+    const text = String(src || "");
+    if (depth >= MAX_LATEX_DEPTH) {
+      return document.createTextNode(text);
+    }
+    const parser = { s: text, i: 0 };
+    return parseLatexSequence(parser, null, depth);
   }
 
   function skipWs(p) {
     while (p.i < p.s.length && /\s/.test(p.s[p.i])) p.i++;
   }
 
-  function readBracedOrAtom(p) {
+  function readBracedOrAtom(p, depth = 0) {
     skipWs(p);
     if (p.i >= p.s.length) return document.createDocumentFragment();
     if (p.s[p.i] === "{") {
       p.i++;
-      const frag = parseLatexSequence(p, "}");
+      const frag = parseLatexSequence(p, "}", depth + 1);
       if (p.s[p.i] === "}") p.i++;
       return frag;
     }
-    return parseSingleAtom(p);
+    return parseSingleAtom(p, depth + 1);
   }
 
   function readRawBraced(p) {
@@ -1687,14 +1875,18 @@
     return p.s.slice(start, p.i);
   }
 
-  function parseSingleAtom(p) {
+  function parseSingleAtom(p, depth = 0) {
     skipWs(p);
     if (p.i >= p.s.length) return document.createDocumentFragment();
+
+    if (depth >= MAX_LATEX_DEPTH) {
+      return document.createTextNode(p.s[p.i++] || "");
+    }
 
     const ch = p.s[p.i];
     if (ch === "{") {
       p.i++;
-      const frag = parseLatexSequence(p, "}");
+      const frag = parseLatexSequence(p, "}", depth + 1);
       if (p.s[p.i] === "}") p.i++;
       return frag;
     }
@@ -1703,8 +1895,8 @@
       const cmd = readCommandName(p);
 
       if (cmd === "frac") {
-        const num = readBracedOrAtom(p);
-        const den = readBracedOrAtom(p);
+        const num = readBracedOrAtom(p, depth + 1);
+        const den = readBracedOrAtom(p, depth + 1);
         const frac = document.createElement("span");
         frac.className = "m-frac";
         const numEl = document.createElement("span");
@@ -1723,10 +1915,10 @@
         let degFrag = null;
         if (p.s[p.i] === "[") {
           p.i++;
-          degFrag = parseLatexSequence(p, "]");
+          degFrag = parseLatexSequence(p, "]", depth + 1);
           if (p.s[p.i] === "]") p.i++;
         }
-        const body = readBracedOrAtom(p);
+        const body = readBracedOrAtom(p, depth + 1);
         const sq = document.createElement("span");
         sq.className = "m-sqrt";
         if (degFrag) {
@@ -1750,7 +1942,7 @@
         skipWs(p);
         let leftDelim = p.s[p.i++] || "(";
         if (leftDelim === "\\" && p.i < p.s.length) leftDelim = p.s[p.i++];
-        const inner = parseLatexSequence(p, "\\right");
+        const inner = parseLatexSequence(p, "\\right", depth + 1);
         let rightDelim = ")";
         if (p.s.startsWith("\\right", p.i)) {
           p.i += 6;
@@ -1767,7 +1959,7 @@
       }
 
       if (cmd === "overline" || cmd === "bar") {
-        const body = readBracedOrAtom(p);
+        const body = readBracedOrAtom(p, depth + 1);
         const span = document.createElement("span");
         span.className = "m-overline";
         span.appendChild(body);
@@ -1775,7 +1967,7 @@
       }
 
       if (cmd === "vec" || cmd === "hat" || cmd === "tilde") {
-        const body = readBracedOrAtom(p);
+        const body = readBracedOrAtom(p, depth + 1);
         const span = document.createElement("span");
         span.appendChild(body);
         span.appendChild(document.createTextNode(cmd === "vec" ? "\u20D7" : cmd === "hat" ? "\u0302" : "\u0303"));
@@ -1808,7 +2000,7 @@
         for (const r of rowParts) {
           for (let c = 0; c < maxCols; c++) {
             const cell = document.createElement("span");
-            cell.appendChild(parseLatexExpr((r[c] || "").trim()));
+            cell.appendChild(parseLatexExpr((r[c] || "").trim(), depth + 1));
             grid.appendChild(cell);
           }
         }
@@ -1873,7 +2065,63 @@
     return d;
   }
 
-  function parseLatexSequence(p, stopToken) {
+  function consumeLatexPlainUntilStop(p, stopToken) {
+    const start = p.i;
+    if (!stopToken) {
+      p.i = p.s.length;
+      return document.createTextNode(p.s.slice(start));
+    }
+
+    if (stopToken === "}") {
+      let balance = 1;
+      while (p.i < p.s.length) {
+        const c = p.s[p.i];
+        if (c === "\\" && p.i + 1 < p.s.length) {
+          p.i += 2;
+          continue;
+        }
+        if (c === "{") balance++;
+        else if (c === "}") {
+          balance--;
+          if (balance === 0) break;
+        }
+        p.i++;
+      }
+      return document.createTextNode(p.s.slice(start, p.i));
+    }
+
+    if (stopToken === "\\right") {
+      let balance = 1;
+      while (p.i < p.s.length) {
+        if (p.s.startsWith("\\left", p.i)) {
+          balance++;
+          p.i += 5;
+          continue;
+        }
+        if (p.s.startsWith("\\right", p.i)) {
+          balance--;
+          if (balance === 0) break;
+          p.i += 6;
+          continue;
+        }
+        p.i++;
+      }
+      return document.createTextNode(p.s.slice(start, p.i));
+    }
+
+    while (p.i < p.s.length) {
+      if (stopToken.length === 1 && p.s[p.i] === stopToken) break;
+      if (stopToken.length > 1 && p.s.startsWith(stopToken, p.i)) break;
+      p.i++;
+    }
+    return document.createTextNode(p.s.slice(start, p.i));
+  }
+
+  function parseLatexSequence(p, stopToken, depth = 0) {
+    if (depth >= MAX_LATEX_DEPTH) {
+      return consumeLatexPlainUntilStop(p, stopToken);
+    }
+
     const frag = document.createDocumentFragment();
     while (p.i < p.s.length) {
       skipWs(p);
@@ -1883,7 +2131,8 @@
         if (stopToken.length > 1 && p.s.startsWith(stopToken, p.i)) break;
       }
 
-      const atom = parseSingleAtom(p);
+      const beforeIdx = p.i;
+      const atom = parseSingleAtom(p, depth);
       frag.appendChild(atom);
 
       // Attach trailing subscript/superscript (_ and ^)
@@ -1893,10 +2142,10 @@
         skipWs(p);
         if (p.s[p.i] === "_" && !subFrag) {
           p.i++;
-          subFrag = readBracedOrAtom(p);
+          subFrag = readBracedOrAtom(p, depth + 1);
         } else if (p.s[p.i] === "^" && !supFrag) {
           p.i++;
-          supFrag = readBracedOrAtom(p);
+          supFrag = readBracedOrAtom(p, depth + 1);
         } else {
           break;
         }
@@ -1921,6 +2170,10 @@
         sup.appendChild(supFrag);
         frag.appendChild(sup);
       }
+
+      if (p.i === beforeIdx) {
+        p.i++;
+      }
     }
     return frag;
   }
@@ -1932,19 +2185,20 @@
 
     if (run.mathLatex) {
       parent.appendChild(renderMathFormulaElement(run, false, null));
-      return;
+      return null;
     }
 
     let text = run.text || "";
     if (!text && run.fieldCode) {
       text = resolveFieldText(run.fieldCode, pageCtx);
     }
-    if (!text) return;
+    if (!text) return null;
 
     const span = document.createElement("span");
     appendHighlightedText(span, text, searchTerm);
     applyRunStyleToSpan(span, run);
     parent.appendChild(span);
+    return span;
   }
 
   function appendHighlightedText(parent, text, term) {
@@ -2022,16 +2276,17 @@
           const cellCcKey = cell.contentControl ? (cell.contentControl.alias || cell.contentControl.tag || "") : "";
           for (const p of cell.paragraphs || []) {
             const pCcKey = p.contentControl ? (p.contentControl.alias || p.contentControl.tag || "") : "";
+            const inheritedCc = (!p.contentControl || (cellCcKey && pCcKey === cellCcKey)) ? cell.contentControl : null;
             if (state.isEditing) {
               const savedCc = p.contentControl;
               if (cellCcKey && pCcKey === cellCcKey) p.contentControl = null;
-              cellContainer.appendChild(renderParagraph(p, pageCtx, { allowEdit: true }));
+              cellContainer.appendChild(renderParagraph(p, pageCtx, { allowEdit: true, inheritedCc }));
               if (cellCcKey && pCcKey === cellCcKey) p.contentControl = savedCc;
             } else {
               const paraToRender = (cellCcKey && pCcKey === cellCcKey)
                 ? Object.assign({}, p, { contentControl: null })
                 : p;
-              cellContainer.appendChild(renderParagraph(paraToRender, pageCtx));
+              cellContainer.appendChild(renderParagraph(paraToRender, pageCtx, { inheritedCc }));
             }
           }
           tr.appendChild(td);
@@ -2189,6 +2444,7 @@
     // Template-only actions & category selector
     inspCategoryRow.classList.toggle("hidden", !isTemplate);
     createDocFromTplBtn.classList.toggle("hidden", !isTemplate);
+    batchGenerateBtn.classList.toggle("hidden", !isTemplate);
     deleteItemBtn.textContent = isTemplate ? "Удалить шаблон" : "Удалить документ";
     if (isTemplate) {
       inspCategorySelect.value = item.categoryId ? String(item.categoryId) : "";
@@ -2301,29 +2557,36 @@
   }
 
   // Versions & Comments tab
-  async function loadHistoryAndComments(id) {
+  async function loadHistoryAndComments(id, signal = null) {
     state.versions = [];
     state.comments = [];
 
+    const fetchOpts = signal ? { signal } : {};
     try {
-      const promises = [apiFetch(`/api/management/comments/${encodeURIComponent(id)}`)];
+      const promises = [apiFetch(`/api/management/comments/${encodeURIComponent(id)}`, fetchOpts)];
       if (state.mode === "documents") {
-        promises.push(apiFetch(`/api/management/versions/${encodeURIComponent(id)}`));
+        promises.push(apiFetch(`/api/management/versions/${encodeURIComponent(id)}`, fetchOpts));
       }
 
       const responses = await Promise.all(promises);
+      if (signal?.aborted || state.selectedId !== id) return;
+
       if (responses[0]?.ok) {
         const c = await responses[0].json();
+        if (signal?.aborted || state.selectedId !== id) return;
         state.comments = Array.isArray(c) ? c : [];
       }
       if (responses[1]?.ok) {
         const v = await responses[1].json();
+        if (signal?.aborted || state.selectedId !== id) return;
         state.versions = Array.isArray(v) ? v : [];
       }
-    } catch {
+    } catch (err) {
+      if (err?.name === "AbortError" || signal?.aborted) return;
       // ignore fetch errors
     }
 
+    if (signal?.aborted || state.selectedId !== id) return;
     inspCommentsCount.textContent = String(state.comments.length);
     renderVersionsList();
     renderCommentsList();
@@ -2348,6 +2611,64 @@
     }
 
     const currentVer = state.selectedItem?.metadata?.version || state.versions[0]?.versionNumber;
+    const sortedAsc = [...state.versions]
+      .map(x => x.versionNumber)
+      .sort((a, b) => a - b);
+
+    if (sortedAsc.length >= 2) {
+      const compareBar = document.createElement("div");
+      compareBar.className = "version-compare-bar";
+
+      const barTitle = document.createElement("div");
+      barTitle.className = "version-compare-title";
+      barTitle.textContent = "Сравнение версий (Diff)";
+      compareBar.appendChild(barTitle);
+
+      const controls = document.createElement("div");
+      controls.className = "version-compare-controls";
+
+      const fromSel = document.createElement("select");
+      fromSel.className = "select-control";
+      fromSel.setAttribute("aria-label", "Базовая версия");
+
+      const toSel = document.createElement("select");
+      toSel.className = "select-control";
+      toSel.setAttribute("aria-label", "Целевая версия");
+
+      for (const verNum of sortedAsc) {
+        const opt1 = document.createElement("option");
+        opt1.value = String(verNum);
+        opt1.textContent = `v${verNum}`;
+        fromSel.appendChild(opt1);
+
+        const opt2 = document.createElement("option");
+        opt2.value = String(verNum);
+        opt2.textContent = `v${verNum}`;
+        toSel.appendChild(opt2);
+      }
+
+      fromSel.value = String(sortedAsc[sortedAsc.length - 2]);
+      toSel.value = String(sortedAsc[sortedAsc.length - 1]);
+
+      const arrow = document.createElement("span");
+      arrow.className = "diff-arrow";
+      arrow.textContent = "→";
+
+      const cmpBtn = document.createElement("button");
+      cmpBtn.type = "button";
+      cmpBtn.className = "btn btn-secondary btn-sm";
+      cmpBtn.textContent = "Сравнить";
+      cmpBtn.addEventListener("click", () => {
+        openDiffModal(Number(fromSel.value), Number(toSel.value));
+      });
+
+      controls.appendChild(fromSel);
+      controls.appendChild(arrow);
+      controls.appendChild(toSel);
+      controls.appendChild(cmpBtn);
+      compareBar.appendChild(controls);
+      versionsList.appendChild(compareBar);
+    }
 
     for (const v of state.versions) {
       const card = document.createElement("div");
@@ -2376,13 +2697,31 @@
       card.appendChild(author);
       card.appendChild(notes);
 
-      if (v.versionNumber !== currentVer) {
-        const restoreBtn = document.createElement("button");
-        restoreBtn.type = "button";
-        restoreBtn.className = "tool-btn";
-        restoreBtn.textContent = `Восстановить v${v.versionNumber}`;
-        restoreBtn.addEventListener("click", () => restoreDocumentVersion(v.versionNumber));
-        card.appendChild(restoreBtn);
+      const prevVer = sortedAsc.filter(num => num < v.versionNumber).pop();
+      const hasActions = prevVer !== undefined || v.versionNumber !== currentVer;
+      if (hasActions) {
+        const actionsRow = document.createElement("div");
+        actionsRow.className = "vc-actions";
+
+        if (prevVer !== undefined) {
+          const diffBtn = document.createElement("button");
+          diffBtn.type = "button";
+          diffBtn.className = "tool-btn";
+          diffBtn.textContent = `Сравнить с v${prevVer}`;
+          diffBtn.addEventListener("click", () => openDiffModal(prevVer, v.versionNumber));
+          actionsRow.appendChild(diffBtn);
+        }
+
+        if (v.versionNumber !== currentVer) {
+          const restoreBtn = document.createElement("button");
+          restoreBtn.type = "button";
+          restoreBtn.className = "tool-btn";
+          restoreBtn.textContent = `Восстановить v${v.versionNumber}`;
+          restoreBtn.addEventListener("click", () => restoreDocumentVersion(v.versionNumber));
+          actionsRow.appendChild(restoreBtn);
+        }
+
+        card.appendChild(actionsRow);
       }
 
       versionsList.appendChild(card);
@@ -2661,6 +3000,640 @@
     createDocModal.classList.add("hidden");
   }
 
+  // =========================================================================
+  // [P2.1] Visual Version Diff Modal
+  // =========================================================================
+  function openDiffModal(fromVersion, toVersion) {
+    if (!state.selectedItem || state.mode !== "documents") return;
+
+    const sortedAsc = [...state.versions]
+      .map(v => v.versionNumber)
+      .sort((a, b) => a - b);
+
+    diffFromSelect.innerHTML = "";
+    diffToSelect.innerHTML = "";
+    for (const num of sortedAsc) {
+      const o1 = document.createElement("option");
+      o1.value = String(num);
+      o1.textContent = `v${num}`;
+      diffFromSelect.appendChild(o1);
+
+      const o2 = document.createElement("option");
+      o2.value = String(num);
+      o2.textContent = `v${num}`;
+      diffToSelect.appendChild(o2);
+    }
+
+    diffFromSelect.value = String(fromVersion);
+    diffToSelect.value = String(toVersion);
+    diffOnlyChangesInput.checked = false;
+    diffModalTitle.textContent = `Сравнение версий: v${fromVersion} → v${toVersion}`;
+    diffModalSubtitle.textContent = `${state.selectedItem.title || state.selectedItem.id} (${state.selectedItem.id})`;
+    diffModal.classList.remove("hidden");
+
+    loadAndRenderDiff(fromVersion, toVersion);
+  }
+
+  function closeDiffModal() {
+    diffModal.classList.add("hidden");
+    state.diffData = null;
+  }
+
+  async function loadAndRenderDiff(fromVersion, toVersion) {
+    if (!state.selectedItem) return;
+    const docId = state.selectedItem.id;
+
+    diffModalTitle.textContent = `Сравнение версий: v${fromVersion} → v${toVersion}`;
+    diffSummaryBar.classList.add("hidden");
+    diffModalBody.innerHTML = "";
+    const loading = document.createElement("div");
+    loading.className = "empty-note";
+    loading.textContent = "Вычисление различий на сервере...";
+    diffModalBody.appendChild(loading);
+
+    try {
+      const resp = await apiFetch(
+        `/api/documents/${encodeURIComponent(docId)}/versions/${encodeURIComponent(fromVersion)}/diff/${encodeURIComponent(toVersion)}`
+      );
+      const text = await resp.text();
+      let payload = null;
+      try { payload = text ? JSON.parse(text) : null; } catch { /* non-json */ }
+
+      if (!resp.ok) {
+        throw new Error(payload?.error || `HTTP ${resp.status}`);
+      }
+
+      state.diffData = payload;
+      renderDiffContent();
+    } catch (err) {
+      if (err.message === "Unauthorized") return;
+      diffModalBody.innerHTML = "";
+      const errBox = document.createElement("div");
+      errBox.className = "inline-error";
+      errBox.textContent = `Не удалось загрузить сравнение: ${err.message}`;
+      diffModalBody.appendChild(errBox);
+    }
+  }
+
+  function buildWordDiffFragment(oldText, newText) {
+    const frag = document.createDocumentFragment();
+    const a = String(oldText || "").split(/(\s+)/).filter(Boolean);
+    const b = String(newText || "").split(/(\s+)/).filter(Boolean);
+
+    if (a.length * b.length > 90000) {
+      if (oldText) {
+        const del = document.createElement("del");
+        del.className = "diff-del";
+        del.textContent = oldText;
+        frag.appendChild(del);
+      }
+      if (oldText && newText) {
+        frag.appendChild(document.createTextNode(" "));
+      }
+      if (newText) {
+        const ins = document.createElement("ins");
+        ins.className = "diff-ins";
+        ins.textContent = newText;
+        frag.appendChild(ins);
+      }
+      return frag;
+    }
+
+    const n = a.length;
+    const m = b.length;
+    const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j]
+          ? dp[i + 1][j + 1] + 1
+          : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (a[i] === b[j]) {
+        frag.appendChild(document.createTextNode(a[i]));
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        const del = document.createElement("del");
+        del.className = "diff-del";
+        del.textContent = a[i++];
+        frag.appendChild(del);
+      } else {
+        const ins = document.createElement("ins");
+        ins.className = "diff-ins";
+        ins.textContent = b[j++];
+        frag.appendChild(ins);
+      }
+    }
+    while (i < n) {
+      const del = document.createElement("del");
+      del.className = "diff-del";
+      del.textContent = a[i++];
+      frag.appendChild(del);
+    }
+    while (j < m) {
+      const ins = document.createElement("ins");
+      ins.className = "diff-ins";
+      ins.textContent = b[j++];
+      frag.appendChild(ins);
+    }
+    return frag;
+  }
+
+  function renderDiffContent() {
+    const diff = state.diffData;
+    if (!diff) return;
+
+    const onlyChanges = diffOnlyChangesInput.checked;
+
+    diffSummaryBar.innerHTML = "";
+    const badges = [
+      ["diff-badge-added", `+${diff.addedCount ?? 0} добавлено`],
+      ["diff-badge-removed", `−${diff.removedCount ?? 0} удалено`],
+      ["diff-badge-modified", `~${diff.modifiedCount ?? 0} изменено`],
+      ["diff-badge-unchanged", `=${diff.unchangedCount ?? 0} без изменений`]
+    ];
+    for (const [cls, text] of badges) {
+      const span = document.createElement("span");
+      span.className = `diff-badge ${cls}`;
+      span.textContent = text;
+      diffSummaryBar.appendChild(span);
+    }
+    diffSummaryBar.classList.remove("hidden");
+
+    diffModalBody.innerHTML = "";
+
+    if (diff.titleChanged) {
+      const titleBox = document.createElement("div");
+      titleBox.className = "diff-title-change";
+      const lbl = document.createElement("strong");
+      lbl.textContent = "Название документа изменено: ";
+      titleBox.appendChild(lbl);
+      const del = document.createElement("del");
+      del.className = "diff-del";
+      del.textContent = diff.fromTitle || "(пусто)";
+      titleBox.appendChild(del);
+      const arrow = document.createElement("span");
+      arrow.className = "diff-cell-arrow";
+      arrow.textContent = "→";
+      titleBox.appendChild(arrow);
+      const ins = document.createElement("ins");
+      ins.className = "diff-ins";
+      ins.textContent = diff.toTitle || "(пусто)";
+      titleBox.appendChild(ins);
+      diffModalBody.appendChild(titleBox);
+    }
+
+    const blocks = Array.isArray(diff.blocks) ? diff.blocks : [];
+    const visibleBlocks = onlyChanges ? blocks.filter(b => b.status !== "unchanged") : blocks;
+
+    if (visibleBlocks.length === 0 && !diff.titleChanged) {
+      const empty = document.createElement("div");
+      empty.className = "empty-note";
+      empty.textContent = blocks.length === 0
+        ? "Документ не содержит текстовых блоков или таблиц."
+        : "Изменений между выбранными версиями не обнаружено.";
+      diffModalBody.appendChild(empty);
+      return;
+    }
+
+    const statusLabels = {
+      added: "+ Добавлено",
+      removed: "− Удалено",
+      modified: "~ Изменено",
+      unchanged: "Без изменений"
+    };
+
+    for (const blk of visibleBlocks) {
+      const status = blk.status || "unchanged";
+      const card = document.createElement("div");
+      card.className = `diff-block diff-${status}`;
+
+      const head = document.createElement("div");
+      head.className = "diff-block-head";
+      const meta = document.createElement("span");
+      if (blk.blockType === "table") {
+        meta.textContent = `Таблица: ${blk.tableName || "Таблица"}`;
+      } else {
+        const idxInfo = blk.newIndex != null ? `#${blk.newIndex + 1}` : (blk.oldIndex != null ? `#${blk.oldIndex + 1}` : "");
+        meta.textContent = `Абзац ${idxInfo}${blk.style ? ` · ${blk.style}` : ""}`.trim();
+      }
+      const statusSpan = document.createElement("span");
+      statusSpan.className = "diff-block-status";
+      statusSpan.textContent = statusLabels[status] || status;
+      head.appendChild(meta);
+      head.appendChild(statusSpan);
+      card.appendChild(head);
+
+      if (blk.blockType === "table") {
+        const wrap = document.createElement("div");
+        wrap.className = "diff-table-wrap";
+        const tbl = document.createElement("table");
+        tbl.className = "diff-table";
+        const tbody = document.createElement("tbody");
+
+        const rows = Array.isArray(blk.tableRows) ? blk.tableRows : [];
+        for (const r of rows) {
+          const tr = document.createElement("tr");
+          for (const c of (r.cells || [])) {
+            const td = document.createElement("td");
+            const cStatus = c.status || r.status || status;
+            if (cStatus !== "unchanged") {
+              td.className = `diff-cell-${cStatus}`;
+            }
+
+            if (cStatus === "removed") {
+              const del = document.createElement("del");
+              del.className = "diff-del";
+              del.textContent = c.oldText || "";
+              td.appendChild(del);
+            } else if (cStatus === "added") {
+              const ins = document.createElement("ins");
+              ins.className = "diff-ins";
+              ins.textContent = c.newText || "";
+              td.appendChild(ins);
+            } else if (cStatus === "modified") {
+              const del = document.createElement("del");
+              del.className = "diff-del";
+              del.textContent = c.oldText || "";
+              td.appendChild(del);
+              const arrow = document.createElement("span");
+              arrow.className = "diff-cell-arrow";
+              arrow.textContent = "→";
+              td.appendChild(arrow);
+              const ins = document.createElement("ins");
+              ins.className = "diff-ins";
+              ins.textContent = c.newText || "";
+              td.appendChild(ins);
+            } else {
+              td.textContent = c.newText ?? c.oldText ?? "";
+            }
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+        }
+
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        card.appendChild(wrap);
+      } else {
+        const body = document.createElement("div");
+        body.className = "diff-para-text";
+
+        if (status === "removed") {
+          const del = document.createElement("del");
+          del.className = "diff-del";
+          del.textContent = blk.oldText || "";
+          body.appendChild(del);
+        } else if (status === "added") {
+          const ins = document.createElement("ins");
+          ins.className = "diff-ins";
+          ins.textContent = blk.newText || "";
+          body.appendChild(ins);
+        } else if (status === "modified") {
+          body.appendChild(buildWordDiffFragment(blk.oldText || "", blk.newText || ""));
+        } else {
+          body.textContent = blk.newText ?? blk.oldText ?? "";
+        }
+
+        card.appendChild(body);
+      }
+
+      diffModalBody.appendChild(card);
+    }
+  }
+
+  // =========================================================================
+  // [P2.2] Batch Generate .docx (Mail Merge -> ZIP) Modal
+  // =========================================================================
+  function getTemplateFieldNames(item) {
+    const ccFields = collectContentControls(item);
+    return ccFields.map(f => f.label);
+  }
+
+  function buildSampleBatchRows(item) {
+    const fields = getTemplateFieldNames(item);
+    if (fields.length === 0) {
+      return [
+        { id: "doc-01", title: "Документ 1" },
+        { id: "doc-02", title: "Документ 2" }
+      ];
+    }
+
+    const row1 = {};
+    const row2 = {};
+    for (const f of fields) {
+      row1[f] = `${f} — вариант 1`;
+      row2[f] = `${f} — вариант 2`;
+    }
+    return [row1, row2];
+  }
+
+  function openBatchModal() {
+    const item = state.selectedItem;
+    if (!item || state.mode !== "templates") return;
+
+    batchModalSubtitle.textContent = `${item.name || item.id} (${item.id})`;
+    batchFileNameInput.value = "{index}_{id}.docx";
+    batchRegisterDocsInput.checked = false;
+    batchCsvFileInput.value = "";
+    batchCsvFileInfo.textContent = "Файл не выбран";
+    batchCsvFileInfo.classList.add("muted-file");
+
+    const fields = getTemplateFieldNames(item);
+    batchFieldsChips.innerHTML = "";
+    if (fields.length > 0) {
+      for (const name of fields) {
+        const chip = document.createElement("span");
+        chip.className = "batch-chip";
+        chip.textContent = name;
+        batchFieldsChips.appendChild(chip);
+      }
+      batchFieldsBox.classList.remove("hidden");
+    } else {
+      batchFieldsBox.classList.add("hidden");
+    }
+
+    const sampleRows = buildSampleBatchRows(item);
+    batchJsonInput.value = JSON.stringify(sampleRows, null, 2);
+
+    setBatchInputMode("json");
+    parseBatchJsonAndPreview();
+    batchModal.classList.remove("hidden");
+  }
+
+  function closeBatchModal() {
+    batchModal.classList.add("hidden");
+  }
+
+  function setBatchInputMode(mode) {
+    state.batchMode = mode;
+    batchTabJsonBtn.classList.toggle("active", mode === "json");
+    batchTabCsvBtn.classList.toggle("active", mode === "csv");
+    batchPaneJson.classList.toggle("hidden", mode !== "json");
+    batchPaneCsv.classList.toggle("hidden", mode !== "csv");
+    if (mode === "json") {
+      parseBatchJsonAndPreview();
+    } else if (state.batchRows.length > 0) {
+      renderBatchPreview(state.batchRows, null);
+    } else {
+      renderBatchPreview([], null);
+    }
+  }
+
+  function parseBatchJsonAndPreview() {
+    const raw = batchJsonInput.value.trim();
+    if (!raw) {
+      renderBatchPreview([], "Введите JSON-массив объектов со строками данных.");
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        renderBatchPreview([], "Ожидается JSON-массив объектов, например: [{\"заголовок НД\": \"...\"}].");
+        return;
+      }
+
+      const rows = [];
+      for (let i = 0; i < parsed.length; i++) {
+        const entry = parsed[i];
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+          renderBatchPreview([], `Элемент #${i + 1} должен быть JSON-объектом (ключ → значение).`);
+          return;
+        }
+        const dict = {};
+        for (const [k, v] of Object.entries(entry)) {
+          const key = String(k).trim();
+          if (!key) continue;
+          dict[key] = v == null ? "" : String(v);
+        }
+        rows.push(dict);
+      }
+
+      if (rows.length === 0) {
+        renderBatchPreview([], "Массив строк пуст — добавьте хотя бы одну строку.");
+        return;
+      }
+      if (rows.length > 100) {
+        renderBatchPreview(rows, `Превышен лимит: ${rows.length} строк (максимум 100 строк за один пакет).`);
+        return;
+      }
+
+      renderBatchPreview(rows, null);
+    } catch (err) {
+      renderBatchPreview([], `Ошибка синтаксиса JSON: ${err.message}`);
+    }
+  }
+
+  function parseCsvTextToRows(rawText) {
+    const text = String(rawText || "").replace(/^\uFEFF/, "");
+    const firstLineEnd = text.search(/\r?\n/);
+    const headerSample = firstLineEnd >= 0 ? text.slice(0, firstLineEnd) : text;
+
+    let commaCount = 0;
+    let semiCount = 0;
+    let inQ = false;
+    for (let i = 0; i < headerSample.length; i++) {
+      const ch = headerSample[i];
+      if (ch === "\"") inQ = !inQ;
+      else if (!inQ && ch === ",") commaCount++;
+      else if (!inQ && ch === ";") semiCount++;
+    }
+    const delimiter = semiCount > commaCount ? ";" : ",";
+
+    const matrix = [];
+    let row = [];
+    let cell = "";
+    let inQuotes = false;
+
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inQuotes) {
+        if (ch === "\"") {
+          if (text[i + 1] === "\"") {
+            cell += "\"";
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          cell += ch;
+        }
+      } else if (ch === "\"") {
+        inQuotes = true;
+      } else if (ch === delimiter) {
+        row.push(cell);
+        cell = "";
+      } else if (ch === "\r" || ch === "\n") {
+        if (ch === "\r" && text[i + 1] === "\n") i++;
+        row.push(cell);
+        if (row.some(c => c.trim().length > 0)) {
+          matrix.push(row);
+        }
+        row = [];
+        cell = "";
+      } else {
+        cell += ch;
+      }
+    }
+    if (cell.length > 0 || row.length > 0) {
+      row.push(cell);
+      if (row.some(c => c.trim().length > 0)) {
+        matrix.push(row);
+      }
+    }
+
+    if (matrix.length < 2) {
+      throw new Error("CSV должен содержать строку заголовков и минимум одну строку данных.");
+    }
+
+    const headers = matrix[0].map(h => h.trim());
+    if (!headers.some(Boolean)) {
+      throw new Error("Не удалось распознать заголовки колонок в первой строке CSV.");
+    }
+
+    const result = [];
+    for (let r = 1; r < matrix.length; r++) {
+      const dict = {};
+      for (let c = 0; c < headers.length; c++) {
+        const key = headers[c];
+        if (!key) continue;
+        dict[key] = (matrix[r][c] ?? "").trim();
+      }
+      result.push(dict);
+    }
+
+    return result;
+  }
+
+  async function handleBatchCsvFile(file) {
+    if (!file) {
+      batchCsvFileInfo.textContent = "Файл не выбран";
+      batchCsvFileInfo.classList.add("muted-file");
+      renderBatchPreview([], null);
+      return;
+    }
+
+    batchCsvFileInfo.textContent = `${file.name} (${(file.size / 1024).toFixed(1)} КБ)`;
+    batchCsvFileInfo.classList.remove("muted-file");
+
+    try {
+      const content = await file.text();
+      const rows = parseCsvTextToRows(content);
+      if (rows.length > 100) {
+        renderBatchPreview(rows, `Превышен лимит: ${rows.length} строк в CSV (максимум 100 строк за один пакет).`);
+        return;
+      }
+      // Keep JSON textarea in sync too so user can inspect/edit if switching tabs
+      batchJsonInput.value = JSON.stringify(rows, null, 2);
+      renderBatchPreview(rows, null);
+    } catch (err) {
+      renderBatchPreview([], `Ошибка разбора CSV: ${err.message}`);
+    }
+  }
+
+  function renderBatchPreview(rows, errorMsg) {
+    state.batchRows = Array.isArray(rows) ? rows : [];
+
+    if (errorMsg) {
+      batchError.textContent = errorMsg;
+      batchError.classList.remove("hidden");
+    } else {
+      batchError.textContent = "";
+      batchError.classList.add("hidden");
+    }
+
+    const isValid = !errorMsg && state.batchRows.length > 0 && state.batchRows.length <= 100;
+    submitBatchBtn.disabled = !isValid;
+
+    if (state.batchRows.length === 0) {
+      batchPreviewWrap.classList.add("hidden");
+      batchPreviewTable.innerHTML = "";
+      return;
+    }
+
+    const colSet = new Set();
+    for (const row of state.batchRows) {
+      for (const k of Object.keys(row)) colSet.add(k);
+    }
+    const cols = Array.from(colSet);
+
+    batchPreviewCount.textContent = `Строк к генерации: ${state.batchRows.length} / 100`;
+    batchPreviewCols.textContent = `Колонок: ${cols.length}`;
+
+    batchPreviewTable.innerHTML = "";
+    const thead = document.createElement("thead");
+    const headTr = document.createElement("tr");
+    const idxTh = document.createElement("th");
+    idxTh.textContent = "#";
+    headTr.appendChild(idxTh);
+    for (const col of cols) {
+      const th = document.createElement("th");
+      th.textContent = col;
+      headTr.appendChild(th);
+    }
+    thead.appendChild(headTr);
+    batchPreviewTable.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    const maxPreview = Math.min(state.batchRows.length, 20);
+    for (let i = 0; i < maxPreview; i++) {
+      const tr = document.createElement("tr");
+      const numTd = document.createElement("td");
+      numTd.textContent = String(i + 1);
+      tr.appendChild(numTd);
+      for (const col of cols) {
+        const td = document.createElement("td");
+        td.textContent = state.batchRows[i][col] ?? "";
+        td.title = state.batchRows[i][col] ?? "";
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    if (state.batchRows.length > maxPreview) {
+      const moreTr = document.createElement("tr");
+      const moreTd = document.createElement("td");
+      moreTd.colSpan = cols.length + 1;
+      moreTd.textContent = `… и ещё ${state.batchRows.length - maxPreview} строк(и)`;
+      moreTr.appendChild(moreTd);
+      tbody.appendChild(moreTr);
+    }
+    batchPreviewTable.appendChild(tbody);
+    batchPreviewWrap.classList.remove("hidden");
+  }
+
+  function downloadSampleCsv() {
+    const item = state.selectedItem;
+    if (!item) return;
+
+    const sampleRows = buildSampleBatchRows(item);
+    const cols = Object.keys(sampleRows[0] || {});
+    const escapeCsv = (val) => {
+      const s = String(val ?? "");
+      return /[;"\r\n,]/.test(s) ? `"${s.replace(/"/g, "\"\"")}"` : s;
+    };
+
+    const lines = [
+      cols.map(escapeCsv).join(";"),
+      ...sampleRows.map(r => cols.map(c => escapeCsv(r[c])).join(";"))
+    ];
+    const bom = "\uFEFF";
+    const blob = new Blob([bom + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${item.id}-sample.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
   // Delete Template or Document
   async function deleteCurrentItem() {
     const item = state.selectedItem;
@@ -2684,8 +3657,10 @@
       }
       exitEditModeState();
       state.selectedId = null;
-      await loadCategoriesAndCounts();
-      await loadList();
+      await Promise.all([
+        loadCategoriesAndCounts({ skipActiveList: true }),
+        loadList()
+      ]);
       showToast(`${isTemplate ? "Шаблон" : "Документ"} «${label}» удалён из БД.`);
     } catch (err) {
       if (err.message !== "Unauthorized") {
@@ -2724,12 +3699,21 @@
     }
   }
 
+  function jsonDisplayReplacer(key, value) {
+    if (key === "base64Data" && typeof value === "string" && value.length > BASE64_DISPLAY_LIMIT) {
+      const approxKb = Math.max(1, Math.round((value.length * 3) / 4 / 1024));
+      return `<base64: ~${approxKb} КБ>`;
+    }
+    return value;
+  }
+
   function renderJsonViews(item) {
     const fullText = JSON.stringify(item, null, 2);
     const sizeKb = (new Blob([fullText]).size / 1024).toFixed(1);
     jsonSizeInfo.textContent = `${sizeKb} КБ`;
 
-    renderSyntaxJson(jsonPre, fullText);
+    const displayFullText = JSON.stringify(item, jsonDisplayReplacer, 2);
+    renderSyntaxJson(jsonPre, displayFullText);
 
     const isTemplate = state.mode === "templates";
     const tableName = isTemplate ? "Templates" : "Documents";
@@ -2751,6 +3735,7 @@
     jsonColumnsContainer.innerHTML = "";
     for (const entry of columns) {
       const colJson = JSON.stringify(entry.value, null, 2);
+      const colDisplayJson = JSON.stringify(entry.value, jsonDisplayReplacer, 2);
       const colKb = (new Blob([colJson]).size / 1024).toFixed(1);
 
       const card = document.createElement("section");
@@ -2790,7 +3775,7 @@
       body.className = "db-col-body";
       const pre = document.createElement("pre");
       pre.className = "json-code";
-      renderSyntaxJson(pre, colJson);
+      renderSyntaxJson(pre, colDisplayJson);
       body.appendChild(pre);
 
       card.appendChild(head);
@@ -2844,8 +3829,8 @@
     visualView.classList.toggle("hidden", !isVisual);
     jsonView.classList.toggle("hidden", isVisual);
 
-    if (!isVisual && (state.isEditing || state.ccDirty)) {
-      renderJsonViews(syncDraftBeforeSave(deepClone(getActiveItem())));
+    if (!isVisual) {
+      ensureJsonRendered();
     }
   }
 
@@ -2962,8 +3947,10 @@
       state.user = data;
       saveSession();
       renderAuthState();
-      await loadCategoriesAndCounts();
-      await loadList();
+      await Promise.all([
+        loadCategoriesAndCounts({ skipActiveList: true }),
+        loadList()
+      ]);
     } catch (err) {
       showAuthError(`Ошибка соединения с сервером: ${err.message}`);
     }
@@ -2988,8 +3975,10 @@
       state.user = data;
       saveSession();
       renderAuthState();
-      await loadCategoriesAndCounts();
-      await loadList();
+      await Promise.all([
+        loadCategoriesAndCounts({ skipActiveList: true }),
+        loadList()
+      ]);
     } catch (err) {
       showAuthError(`Ошибка соединения с сервером: ${err.message}`);
     }
@@ -3003,6 +3992,7 @@
 
   modeTemplatesBtn.addEventListener("click", () => {
     if (state.mode === "templates" || !confirmDiscardIfDirty()) return;
+    abortPendingRequests();
     exitEditModeState();
     state.mode = "templates";
     state.selectedId = null;
@@ -3013,6 +4003,7 @@
 
   modeDocumentsBtn.addEventListener("click", () => {
     if (state.mode === "documents" || !confirmDiscardIfDirty()) return;
+    abortPendingRequests();
     exitEditModeState();
     state.mode = "documents";
     state.selectedId = null;
@@ -3071,6 +4062,8 @@
       if (state.ccDraft) state.ccDraft.categoryId = updated.categoryId;
       const idx = state.items.findIndex(x => x.id === updated.id);
       if (idx >= 0) state.items[idx].categoryId = updated.categoryId;
+      state.jsonDirty = true;
+      if (state.viewMode === "json") ensureJsonRendered();
       showToast("Категория шаблона обновлена.");
     } catch (err) {
       if (err.message !== "Unauthorized") {
@@ -3086,6 +4079,7 @@
   inspTabHistoryBtn.addEventListener("click", () => { state.inspTab = "history"; applyInspectorTab(); });
 
   createDocFromTplBtn.addEventListener("click", openCreateDocModal);
+  batchGenerateBtn.addEventListener("click", openBatchModal);
   ccCreateDocBtn.addEventListener("click", openCreateDocModal);
   deleteItemBtn.addEventListener("click", deleteCurrentItem);
 
@@ -3197,8 +4191,10 @@
       modeDocumentsBtn.classList.add("active");
       modeTemplatesBtn.classList.remove("active");
 
-      await loadCategoriesAndCounts();
-      await loadList(payload?.id || docId);
+      await Promise.all([
+        loadCategoriesAndCounts({ skipActiveList: true }),
+        loadList(payload?.id || docId)
+      ]);
       showToast(`Документ «${title}» создан в БД (v1).`);
     } catch (err) {
       if (err.message !== "Unauthorized") {
@@ -3267,7 +4263,7 @@
   });
 
   copyJsonBtn.addEventListener("click", async () => {
-    const item = getActiveItem();
+    const item = getJsonSnapshotItem();
     if (!item) return;
     try {
       await navigator.clipboard.writeText(JSON.stringify(item, null, 2));
@@ -3280,7 +4276,7 @@
   });
 
   downloadJsonBtn.addEventListener("click", () => {
-    const item = getActiveItem();
+    const item = getJsonSnapshotItem();
     if (!item) return;
     const json = JSON.stringify(item, null, 2);
     const blob = new Blob([json], { type: "application/json;charset=utf-8" });
@@ -3377,8 +4373,10 @@
       modeTemplatesBtn.classList.add("active");
       modeDocumentsBtn.classList.remove("active");
 
-      await loadCategoriesAndCounts();
-      await loadList(payload?.id || null);
+      await Promise.all([
+        loadCategoriesAndCounts({ skipActiveList: true }),
+        loadList(payload?.id || null)
+      ]);
       showToast(`Шаблон «${payload?.name || file.name}» импортирован в БД (только JSON).`);
     } catch (err) {
       if (err.message !== "Unauthorized") {
@@ -3391,6 +4389,117 @@
     }
   });
 
+  // Diff modal listeners
+  closeDiffModalBtn.addEventListener("click", closeDiffModal);
+  closeDiffFooterBtn.addEventListener("click", closeDiffModal);
+  diffModal.querySelector(".modal-backdrop").addEventListener("click", closeDiffModal);
+  diffReloadBtn.addEventListener("click", () => {
+    const v1 = Number(diffFromSelect.value);
+    const v2 = Number(diffToSelect.value);
+    if (v1 > 0 && v2 > 0) loadAndRenderDiff(v1, v2);
+  });
+  diffOnlyChangesInput.addEventListener("change", renderDiffContent);
+
+  // Batch Generate modal listeners
+  closeBatchModalBtn.addEventListener("click", closeBatchModal);
+  cancelBatchBtn.addEventListener("click", closeBatchModal);
+  batchModal.querySelector(".modal-backdrop").addEventListener("click", closeBatchModal);
+  batchTabJsonBtn.addEventListener("click", () => setBatchInputMode("json"));
+  batchTabCsvBtn.addEventListener("click", () => setBatchInputMode("csv"));
+  batchJsonInput.addEventListener("input", parseBatchJsonAndPreview);
+  batchDownloadSampleCsvBtn.addEventListener("click", downloadSampleCsv);
+
+  batchCsvFileInput.addEventListener("change", () => {
+    handleBatchCsvFile(batchCsvFileInput.files?.[0] || null);
+  });
+  batchCsvDropZone.addEventListener("dragover", (e) => { e.preventDefault(); batchCsvDropZone.classList.add("dragover"); });
+  batchCsvDropZone.addEventListener("dragleave", () => { batchCsvDropZone.classList.remove("dragover"); });
+  batchCsvDropZone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    batchCsvDropZone.classList.remove("dragover");
+    const dropped = e.dataTransfer?.files?.[0];
+    if (dropped) {
+      const dt = new DataTransfer();
+      dt.items.add(dropped);
+      batchCsvFileInput.files = dt.files;
+      handleBatchCsvFile(dropped);
+    }
+  });
+
+  batchForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const item = state.selectedItem;
+    if (!item || state.mode !== "templates") return;
+
+    if (state.batchMode === "json") {
+      parseBatchJsonAndPreview();
+    }
+
+    if (!state.batchRows.length || state.batchRows.length > 100) {
+      return;
+    }
+
+    batchError.textContent = "";
+    batchError.classList.add("hidden");
+    submitBatchBtn.disabled = true;
+    submitBatchBtn.textContent = "Генерация ZIP...";
+
+    try {
+      const payload = {
+        rows: state.batchRows,
+        fileNameTemplate: batchFileNameInput.value.trim() || "{index}_{id}.docx",
+        registerDocuments: batchRegisterDocsInput.checked
+      };
+
+      const resp = await apiFetch(`/api/templates/${encodeURIComponent(item.id)}/batch-generate`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/zip"
+        },
+        body: JSON.stringify(payload)
+      });
+
+      if (!resp.ok) {
+        const errText = await resp.text();
+        let errPayload = null;
+        try { errPayload = errText ? JSON.parse(errText) : null; } catch { /* non-json */ }
+        throw new Error(errPayload?.error || errText || `HTTP ${resp.status}`);
+      }
+
+      const blob = await resp.blob();
+      const dlUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = dlUrl;
+      a.download = `${item.id}-batch.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(dlUrl);
+
+      const count = state.batchRows.length;
+      const registered = batchRegisterDocsInput.checked;
+      closeBatchModal();
+
+      if (registered) {
+        await loadCategoriesAndCounts({ skipActiveList: true });
+      }
+      showToast(
+        registered
+          ? `Сформирован архив ${item.id}-batch.zip (${count} .docx) и зарегистрированы документы в БД.`
+          : `Сформирован архив ${item.id}-batch.zip (${count} .docx).`
+      );
+    } catch (err) {
+      if (err.message !== "Unauthorized") {
+        batchError.textContent = `Ошибка пакетной генерации: ${err.message}`;
+        batchError.classList.remove("hidden");
+      }
+    } finally {
+      submitBatchBtn.disabled = false;
+      submitBatchBtn.textContent = "Сформировать и скачать ZIP";
+    }
+  });
+
   // Lightbox & keyboard shortcuts
   lightboxCloseBtn.addEventListener("click", closeImageLightbox);
   imgLightbox.querySelector(".lightbox-backdrop").addEventListener("click", closeImageLightbox);
@@ -3398,6 +4507,8 @@
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (!imgLightbox.classList.contains("hidden")) closeImageLightbox();
+      else if (!diffModal.classList.contains("hidden")) closeDiffModal();
+      else if (!batchModal.classList.contains("hidden")) closeBatchModal();
       else if (!importModal.classList.contains("hidden")) closeImportModal();
       else if (!createDocModal.classList.contains("hidden")) closeCreateDocModal();
     }
@@ -3419,8 +4530,10 @@
         state.apiKey = saved.apiKey;
         state.user = saved.user || null;
         renderAuthState();
-        await loadCategoriesAndCounts();
-        await loadList();
+        await Promise.all([
+          loadCategoriesAndCounts({ skipActiveList: true }),
+          loadList()
+        ]);
         return;
       }
     } catch {

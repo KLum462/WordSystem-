@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 using WordClient.Core.Models;
+using WordServer.Api.Data.Entities;
 
 namespace WordServer.Api.Services
 {
@@ -10,6 +11,7 @@ namespace WordServer.Api.Services
         Task<List<TemplateDto>> GetAllAsync(int? categoryId = null, string? search = null);
         Task<ServiceResult<TemplateDto>> GetByIdAsync(string id);
         Task<ServiceResult<ExportedFileResult>> ExportDocxAsync(string id);
+        Task<ServiceResult<ExportedFileResult>> BatchGenerateZipAsync(string templateId, BatchGenerateRequest? request, UserEntity? authUser = null);
         Task<ServiceResult<TemplateDto>> CreateAsync(TemplateDto? dto);
         Task<ServiceResult<TemplateDto>> ImportFromWordStreamAsync(
             Stream? fileStream,

@@ -30,7 +30,7 @@ namespace WordServer.Api.Data
             if (context.Database.IsRelational())
             {
                 await context.Database.EnsureCreatedAsync();
-                await EnsurePasswordHashColumnExistsAsync(context);
+                await EnsureUserSecurityColumnsAsync(context);
             }
 
             // Seed sample document doc-001 if not present
@@ -237,16 +237,21 @@ namespace WordServer.Api.Data
                 });
             }
 
-            // Seed Users
+            // Seed Users (API keys stored strictly as prefix + SHA-256 hash, never plaintext)
             if (!await context.Users.AnyAsync())
             {
+                const string seededAdminApiKey = "secret-internship-api-key-2026";
+                const string seededInternApiKey = "internship-key-demo";
+
                 context.Users.AddRange(
                     new UserEntity
                     {
                         Username = "admin",
                         FullName = "Lead Architect",
                         Email = "admin@company.local",
-                        ApiKey = "secret-internship-api-key-2026",
+                        ApiKey = string.Empty,
+                        ApiKeyPrefix = ApiKeyHelper.GetPrefix(seededAdminApiKey),
+                        ApiKeyHash = ApiKeyHelper.ComputeHash(seededAdminApiKey),
                         PasswordHash = PasswordHasher.HashPassword("admin123"),
                         Role = "Admin",
                         CreatedAt = DateTime.UtcNow,
@@ -257,7 +262,9 @@ namespace WordServer.Api.Data
                         Username = "ivan_intern",
                         FullName = "Ivan Developer",
                         Email = "ivan@internship.local",
-                        ApiKey = "internship-key-demo",
+                        ApiKey = string.Empty,
+                        ApiKeyPrefix = ApiKeyHelper.GetPrefix(seededInternApiKey),
+                        ApiKeyHash = ApiKeyHelper.ComputeHash(seededInternApiKey),
                         PasswordHash = PasswordHasher.HashPassword("ivan123"),
                         Role = "Intern",
                         CreatedAt = DateTime.UtcNow,
@@ -267,19 +274,38 @@ namespace WordServer.Api.Data
             }
             else
             {
-                // Backfill password hashes for existing databases upgraded from older schema
-                var usersWithoutPassword = await context.Users
-                    .Where(u => string.IsNullOrEmpty(u.PasswordHash))
-                    .ToListAsync();
-
-                foreach (var u in usersWithoutPassword)
+                // Backfill password hashes and API key hashes for existing databases upgraded from older schema
+                var allUsers = await context.Users.ToListAsync();
+                foreach (var u in allUsers)
                 {
-                    u.PasswordHash = u.Username switch
+                    if (string.IsNullOrEmpty(u.PasswordHash))
                     {
-                        "admin" => PasswordHasher.HashPassword("admin123"),
-                        "ivan_intern" => PasswordHasher.HashPassword("ivan123"),
-                        _ => PasswordHasher.HashPassword("123456")
-                    };
+                        u.PasswordHash = u.Username switch
+                        {
+                            "admin" => PasswordHasher.HashPassword("admin123"),
+                            "ivan_intern" => PasswordHasher.HashPassword("ivan123"),
+                            _ => PasswordHasher.HashPassword(ApiKeyHelper.GenerateRandomPassword())
+                        };
+                    }
+
+                    if (string.IsNullOrEmpty(u.ApiKeyHash))
+                    {
+                        var sourceKey = !string.IsNullOrWhiteSpace(u.ApiKey)
+                            ? u.ApiKey.Trim()
+                            : ApiKeyHelper.GenerateApiKey();
+                        u.ApiKeyPrefix = ApiKeyHelper.GetPrefix(sourceKey);
+                        u.ApiKeyHash = ApiKeyHelper.ComputeHash(sourceKey);
+                    }
+                    else if (string.IsNullOrEmpty(u.ApiKeyPrefix) && !string.IsNullOrWhiteSpace(u.ApiKey))
+                    {
+                        u.ApiKeyPrefix = ApiKeyHelper.GetPrefix(u.ApiKey.Trim());
+                    }
+
+                    // Always clear legacy plaintext ApiKey from the database
+                    if (!string.IsNullOrEmpty(u.ApiKey))
+                    {
+                        u.ApiKey = string.Empty;
+                    }
                 }
             }
 
@@ -335,6 +361,11 @@ namespace WordServer.Api.Data
             }
 
             await context.SaveChangesAsync();
+
+            if (context.Database.IsRelational())
+            {
+                await EnsureUserSecurityIndexesAsync(context);
+            }
 
             if (jsonStorage != null && jsonStorage.IsMirrorEnabled)
             {
@@ -397,7 +428,7 @@ namespace WordServer.Api.Data
             return candidates.FirstOrDefault(File.Exists);
         }
 
-        private static async Task EnsurePasswordHashColumnExistsAsync(AppDbContext context)
+        private static async Task EnsureUserSecurityColumnsAsync(AppDbContext context)
         {
             var provider = context.Database.ProviderName ?? string.Empty;
             try
@@ -408,37 +439,97 @@ namespace WordServer.Api.Data
                     if (conn.State != System.Data.ConnectionState.Open)
                         await conn.OpenAsync();
 
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = "PRAGMA table_info('Users');";
-                    bool hasColumn = false;
-                    using (var reader = await cmd.ExecuteReaderAsync())
+                    var existingColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    using (var cmd = conn.CreateCommand())
                     {
+                        cmd.CommandText = "PRAGMA table_info('Users');";
+                        using var reader = await cmd.ExecuteReaderAsync();
                         while (await reader.ReadAsync())
                         {
-                            if (string.Equals(reader["name"]?.ToString(), "PasswordHash", StringComparison.OrdinalIgnoreCase))
+                            var colName = reader["name"]?.ToString();
+                            if (!string.IsNullOrEmpty(colName))
                             {
-                                hasColumn = true;
-                                break;
+                                existingColumns.Add(colName);
                             }
                         }
                     }
 
-                    if (!hasColumn)
+                    if (!existingColumns.Contains("PasswordHash"))
                     {
                         using var alter = conn.CreateCommand();
                         alter.CommandText = "ALTER TABLE \"Users\" ADD COLUMN \"PasswordHash\" TEXT NOT NULL DEFAULT '';";
                         await alter.ExecuteNonQueryAsync();
+                    }
+
+                    if (!existingColumns.Contains("ApiKeyPrefix"))
+                    {
+                        using var alter = conn.CreateCommand();
+                        alter.CommandText = "ALTER TABLE \"Users\" ADD COLUMN \"ApiKeyPrefix\" TEXT NOT NULL DEFAULT '';";
+                        await alter.ExecuteNonQueryAsync();
+                    }
+
+                    if (!existingColumns.Contains("ApiKeyHash"))
+                    {
+                        using var alter = conn.CreateCommand();
+                        alter.CommandText = "ALTER TABLE \"Users\" ADD COLUMN \"ApiKeyHash\" TEXT NOT NULL DEFAULT '';";
+                        await alter.ExecuteNonQueryAsync();
+                    }
+
+                    // Drop legacy unique index on plaintext ApiKey so clearing ApiKey across multiple users succeeds
+                    using (var dropIdx = conn.CreateCommand())
+                    {
+                        dropIdx.CommandText = "DROP INDEX IF EXISTS \"IX_Users_ApiKey\";";
+                        await dropIdx.ExecuteNonQueryAsync();
                     }
                 }
                 else if (provider.Contains("Npgsql", StringComparison.OrdinalIgnoreCase))
                 {
                     await context.Database.ExecuteSqlRawAsync(
                         "ALTER TABLE \"Users\" ADD COLUMN IF NOT EXISTS \"PasswordHash\" character varying(500) NOT NULL DEFAULT '';");
+                    await context.Database.ExecuteSqlRawAsync(
+                        "ALTER TABLE \"Users\" ADD COLUMN IF NOT EXISTS \"ApiKeyPrefix\" character varying(16) NOT NULL DEFAULT '';");
+                    await context.Database.ExecuteSqlRawAsync(
+                        "ALTER TABLE \"Users\" ADD COLUMN IF NOT EXISTS \"ApiKeyHash\" character varying(128) NOT NULL DEFAULT '';");
+                    await context.Database.ExecuteSqlRawAsync(
+                        "DROP INDEX IF EXISTS \"IX_Users_ApiKey\";");
                 }
                 else if (provider.Contains("SqlServer", StringComparison.OrdinalIgnoreCase))
                 {
                     await context.Database.ExecuteSqlRawAsync(
                         "IF COL_LENGTH('Users', 'PasswordHash') IS NULL ALTER TABLE [Users] ADD [PasswordHash] nvarchar(500) NOT NULL DEFAULT N'';");
+                    await context.Database.ExecuteSqlRawAsync(
+                        "IF COL_LENGTH('Users', 'ApiKeyPrefix') IS NULL ALTER TABLE [Users] ADD [ApiKeyPrefix] nvarchar(16) NOT NULL DEFAULT N'';");
+                    await context.Database.ExecuteSqlRawAsync(
+                        "IF COL_LENGTH('Users', 'ApiKeyHash') IS NULL ALTER TABLE [Users] ADD [ApiKeyHash] nvarchar(128) NOT NULL DEFAULT N'';");
+                    await context.Database.ExecuteSqlRawAsync(
+                        "IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Users_ApiKey' AND object_id = OBJECT_ID('Users')) DROP INDEX [IX_Users_ApiKey] ON [Users];");
+                }
+            }
+            catch
+            {
+                // Ignore if already exists or non-applicable
+            }
+        }
+
+        private static async Task EnsureUserSecurityIndexesAsync(AppDbContext context)
+        {
+            var provider = context.Database.ProviderName ?? string.Empty;
+            try
+            {
+                if (provider.Contains("Sqlite", StringComparison.OrdinalIgnoreCase) ||
+                    provider.Contains("Npgsql", StringComparison.OrdinalIgnoreCase))
+                {
+                    await context.Database.ExecuteSqlRawAsync(
+                        "CREATE INDEX IF NOT EXISTS \"IX_Users_ApiKeyPrefix\" ON \"Users\" (\"ApiKeyPrefix\");");
+                    await context.Database.ExecuteSqlRawAsync(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_Users_ApiKeyHash\" ON \"Users\" (\"ApiKeyHash\");");
+                }
+                else if (provider.Contains("SqlServer", StringComparison.OrdinalIgnoreCase))
+                {
+                    await context.Database.ExecuteSqlRawAsync(
+                        "IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Users_ApiKeyPrefix' AND object_id = OBJECT_ID('Users')) CREATE INDEX [IX_Users_ApiKeyPrefix] ON [Users] ([ApiKeyPrefix]);");
+                    await context.Database.ExecuteSqlRawAsync(
+                        "IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Users_ApiKeyHash' AND object_id = OBJECT_ID('Users')) CREATE UNIQUE INDEX [IX_Users_ApiKeyHash] ON [Users] ([ApiKeyHash]);");
                 }
             }
             catch

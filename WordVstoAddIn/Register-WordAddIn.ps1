@@ -1,3 +1,4 @@
+#Requires -RunAsAdministrator
 param(
     [ValidateSet("x86", "x64", "Auto")]
     [string]$OfficeArch = "Auto"

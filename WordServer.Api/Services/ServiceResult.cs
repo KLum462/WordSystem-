@@ -24,6 +24,7 @@ namespace WordServer.Api.Services
         public static ServiceResult<T> Created(T value) => new(StatusCodes.Status201Created, value, null);
         public static ServiceResult<T> NoContent() => new(StatusCodes.Status204NoContent, default, null);
         public static ServiceResult<T> BadRequest(string error) => new(StatusCodes.Status400BadRequest, default, error);
+        public static ServiceResult<T> Forbidden(string error) => new(StatusCodes.Status403Forbidden, default, error);
         public static ServiceResult<T> NotFound(string error) => new(StatusCodes.Status404NotFound, default, error);
         public static ServiceResult<T> Conflict(string error) => new(StatusCodes.Status409Conflict, default, error);
         public static ServiceResult<T> PayloadTooLarge(string error) => new(StatusCodes.Status413PayloadTooLarge, default, error);

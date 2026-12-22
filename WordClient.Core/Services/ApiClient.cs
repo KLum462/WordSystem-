@@ -33,7 +33,7 @@ namespace WordClient.Core.Services
 
         public async Task<bool> ValidateAuthAsync()
         {
-            var response = await ValidateAuthDetailedAsync();
+            var response = await ValidateAuthDetailedAsync().ConfigureAwait(false);
             return response?.Valid ?? false;
         }
 
@@ -48,10 +48,10 @@ namespace WordClient.Core.Services
                 Encoding.UTF8,
                 "application/json");
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (response.IsSuccessStatusCode)
             {
-                var content = await response.Content.ReadAsStringAsync();
+                var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 var result = JsonSerializer.Deserialize<AuthValidateResponse>(content, JsonOptions);
                 ClientLogger.LogInfo($"Authentication successful: {result?.Message}");
                 return result;
@@ -70,6 +70,8 @@ namespace WordClient.Core.Services
             if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
                 throw new ArgumentException("Логин и пароль не могут быть пустыми.");
 
+            var targetAssembly = callerAssembly ?? Assembly.GetCallingAssembly();
+
             ClientLogger.LogInfo($"Logging in user '{username}' against {_httpClient.BaseAddress}api/auth/login...");
 
             var request = new HttpRequestMessage(HttpMethod.Post, "api/auth/login")
@@ -80,8 +82,8 @@ namespace WordClient.Core.Services
                     "application/json")
             };
 
-            var response = await SendWithRetryAsync(request);
-            var content = await response.Content.ReadAsStringAsync();
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
 
             if (response.IsSuccessStatusCode)
             {
@@ -90,7 +92,7 @@ namespace WordClient.Core.Services
                 {
                     _config.ApiKey = result.ApiKey!;
                     ClientConfig.SessionUsername = result.User ?? username.Trim();
-                    ClientConfig.TryUpdateApiKeyInConfiguration(result.ApiKey!, callerAssembly ?? Assembly.GetCallingAssembly());
+                    ClientConfig.TryUpdateApiKeyInConfiguration(result.ApiKey!, targetAssembly);
                 }
                 ClientLogger.LogInfo($"Login successful for '{result.User}' ({result.Role}).");
                 return result;
@@ -132,8 +134,8 @@ namespace WordClient.Core.Services
                 Encoding.UTF8,
                 "application/json");
 
-            var response = await SendWithRetryAsync(request);
-            var content = await response.Content.ReadAsStringAsync();
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -168,14 +170,14 @@ namespace WordClient.Core.Services
             var request = new HttpRequestMessage(HttpMethod.Get, "api/documents");
             AddApiKeyHeader(request);
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                var err = await response.Content.ReadAsStringAsync();
+                var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new InvalidOperationException($"Failed to list documents (HTTP {(int)response.StatusCode}): {err}");
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             return JsonSerializer.Deserialize<List<DocumentSummaryDto>>(content, JsonOptions) ?? new List<DocumentSummaryDto>();
         }
 
@@ -186,14 +188,14 @@ namespace WordClient.Core.Services
             var request = new HttpRequestMessage(HttpMethod.Get, "api/management/categories");
             AddApiKeyHeader(request);
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                var err = await response.Content.ReadAsStringAsync();
+                var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new InvalidOperationException($"Failed to fetch categories (HTTP {(int)response.StatusCode}): {err}");
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             return JsonSerializer.Deserialize<List<TemplateCategoryDto>>(content, JsonOptions) ?? new List<TemplateCategoryDto>();
         }
 
@@ -202,13 +204,13 @@ namespace WordClient.Core.Services
             var request = new HttpRequestMessage(HttpMethod.Get, "api/text/operations");
             AddApiKeyHeader(request);
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return TextOperations.OperationsNames().ToList();
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             return JsonSerializer.Deserialize<List<string>>(content, JsonOptions) ?? new List<string>();
         }
 
@@ -222,14 +224,14 @@ namespace WordClient.Core.Services
             var request = new HttpRequestMessage(HttpMethod.Get, $"api/documents/{Uri.EscapeDataString(id)}");
             AddApiKeyHeader(request);
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                var err = await response.Content.ReadAsStringAsync();
+                var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new InvalidOperationException($"Failed to get document '{id}'. Server returned {(int)response.StatusCode}: {err}");
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             var doc = JsonSerializer.Deserialize<DocumentDto>(content, JsonOptions);
             if (doc == null)
             {
@@ -258,14 +260,14 @@ namespace WordClient.Core.Services
             AddApiKeyHeader(request);
             request.Content = new StringContent(JsonSerializer.Serialize(requestPayload, JsonOptions), Encoding.UTF8, "application/json");
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                var err = await response.Content.ReadAsStringAsync();
+                var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new InvalidOperationException($"Text processing failed (HTTP {(int)response.StatusCode}): {err}");
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             var result = JsonSerializer.Deserialize<TextProcessResponse>(content, JsonOptions);
             return result?.Result ?? string.Empty;
         }
@@ -296,14 +298,14 @@ namespace WordClient.Core.Services
             AddApiKeyHeader(request);
             request.Content = new StringContent(JsonSerializer.Serialize(requestPayload, JsonOptions), Encoding.UTF8, "application/json");
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                var err = await response.Content.ReadAsStringAsync();
+                var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new InvalidOperationException($"Document processing failed (HTTP {(int)response.StatusCode}): {err}");
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             return JsonSerializer.Deserialize<DocumentProcessResponse>(content, JsonOptions)
                    ?? new DocumentProcessResponse();
         }
@@ -329,11 +331,11 @@ namespace WordClient.Core.Services
             using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             using (var ms = new MemoryStream())
             {
-                await fs.CopyToAsync(ms);
+                await fs.CopyToAsync(ms).ConfigureAwait(false);
                 fileBytes = ms.ToArray();
             }
 
-            return await UploadDocumentBytesAsync(fileBytes, fileInfo.Name);
+            return await UploadDocumentBytesAsync(fileBytes, fileInfo.Name).ConfigureAwait(false);
         }
 
         public async Task<DocumentUploadResponse> UploadDocumentBytesAsync(byte[] bytes, string fileName)
@@ -370,14 +372,14 @@ namespace WordClient.Core.Services
             };
             AddApiKeyHeader(request);
 
-            using var response = await SendWithRetryAsync(request);
+            using var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                var err = await response.Content.ReadAsStringAsync();
+                var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new InvalidOperationException($"Document upload failed (HTTP {(int)response.StatusCode}): {err}");
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             return JsonSerializer.Deserialize<DocumentUploadResponse>(content, JsonOptions)
                    ?? new DocumentUploadResponse();
         }
@@ -390,14 +392,14 @@ namespace WordClient.Core.Services
             AddApiKeyHeader(request);
             request.Content = new StringContent(JsonSerializer.Serialize(checkRequest, JsonOptions), Encoding.UTF8, "application/json");
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                var err = await response.Content.ReadAsStringAsync();
+                var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new InvalidOperationException($"Document check failed (HTTP {(int)response.StatusCode}): {err}");
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             return JsonSerializer.Deserialize<DocumentCheckResult>(content, JsonOptions)
                    ?? new DocumentCheckResult();
         }
@@ -409,14 +411,14 @@ namespace WordClient.Core.Services
             var request = new HttpRequestMessage(HttpMethod.Get, "api/templates");
             AddApiKeyHeader(request);
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                var err = await response.Content.ReadAsStringAsync();
+                var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new InvalidOperationException($"Failed to get templates (HTTP {(int)response.StatusCode}): {err}");
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             return JsonSerializer.Deserialize<List<TemplateDto>>(content, JsonOptions) ?? new List<TemplateDto>();
         }
 
@@ -425,17 +427,17 @@ namespace WordClient.Core.Services
             var request = new HttpRequestMessage(HttpMethod.Get, $"api/templates/{Uri.EscapeDataString(id)}");
             AddApiKeyHeader(request);
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
                 return null;
 
             if (!response.IsSuccessStatusCode)
             {
-                var err = await response.Content.ReadAsStringAsync();
+                var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new InvalidOperationException($"Failed to get template '{id}' (HTTP {(int)response.StatusCode}): {err}");
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             return JsonSerializer.Deserialize<TemplateDto>(content, JsonOptions);
         }
 
@@ -447,14 +449,14 @@ namespace WordClient.Core.Services
             AddApiKeyHeader(request);
             request.Content = new StringContent(JsonSerializer.Serialize(template, JsonOptions), Encoding.UTF8, "application/json");
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                var err = await response.Content.ReadAsStringAsync();
+                var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new InvalidOperationException($"Failed to save template (HTTP {(int)response.StatusCode}): {err}");
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             return JsonSerializer.Deserialize<TemplateDto>(content, JsonOptions) ?? template;
         }
 
@@ -486,7 +488,7 @@ namespace WordClient.Core.Services
             using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             using (var ms = new MemoryStream())
             {
-                await fs.CopyToAsync(ms);
+                await fs.CopyToAsync(ms).ConfigureAwait(false);
                 fileBytes = ms.ToArray();
             }
 
@@ -508,14 +510,14 @@ namespace WordClient.Core.Services
             };
             AddApiKeyHeader(request);
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                var err = await response.Content.ReadAsStringAsync();
+                var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new InvalidOperationException($"Failed to import template (HTTP {(int)response.StatusCode}): {err}");
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             return JsonSerializer.Deserialize<TemplateDto>(content, JsonOptions) ?? new TemplateDto();
         }
 
@@ -525,14 +527,14 @@ namespace WordClient.Core.Services
             AddApiKeyHeader(request);
             request.Content = new StringContent(JsonSerializer.Serialize(template, JsonOptions), Encoding.UTF8, "application/json");
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                var err = await response.Content.ReadAsStringAsync();
+                var err = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 throw new InvalidOperationException($"Failed to update template '{id}' (HTTP {(int)response.StatusCode}): {err}");
             }
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             return JsonSerializer.Deserialize<TemplateDto>(content, JsonOptions) ?? template;
         }
 
@@ -541,7 +543,7 @@ namespace WordClient.Core.Services
             var request = new HttpRequestMessage(HttpMethod.Delete, $"api/templates/{Uri.EscapeDataString(id)}");
             AddApiKeyHeader(request);
 
-            var response = await SendWithRetryAsync(request);
+            var response = await SendWithRetryAsync(request).ConfigureAwait(false);
             return response.IsSuccessStatusCode;
         }
 
@@ -565,7 +567,7 @@ namespace WordClient.Core.Services
             string? contentType = null;
             if (originalRequest.Content != null)
             {
-                contentBytes = await originalRequest.Content.ReadAsByteArrayAsync();
+                contentBytes = await originalRequest.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
                 contentType = originalRequest.Content.Headers.ContentType?.ToString();
             }
 
@@ -596,7 +598,7 @@ namespace WordClient.Core.Services
                 try
                 {
                     ClientLogger.LogInfo($"Sending {request.Method} {request.RequestUri} (Attempt {attempt}/{maxAttempts})...");
-                    var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+                    var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
 
                     // Don't retry client errors (400, 401, 404, 413)
                     if (response.IsSuccessStatusCode || ((int)response.StatusCode >= 400 && (int)response.StatusCode < 500))
@@ -623,7 +625,7 @@ namespace WordClient.Core.Services
                 {
                     int delayMs = attempt * 1000;
                     ClientLogger.LogInfo($"Waiting {delayMs}ms before retry attempt {attempt + 1}...");
-                    await Task.Delay(delayMs);
+                    await Task.Delay(delayMs).ConfigureAwait(false);
                 }
             }
 

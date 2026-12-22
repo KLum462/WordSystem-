@@ -133,9 +133,14 @@ namespace WordServer.Api.Data.Entities
         [MaxLength(255)]
         public string Email { get; set; } = string.Empty;
 
-        [Required]
         [MaxLength(255)]
         public string ApiKey { get; set; } = string.Empty;
+
+        [MaxLength(16)]
+        public string ApiKeyPrefix { get; set; } = string.Empty;
+
+        [MaxLength(128)]
+        public string ApiKeyHash { get; set; } = string.Empty;
 
         [MaxLength(500)]
         public string PasswordHash { get; set; } = string.Empty;

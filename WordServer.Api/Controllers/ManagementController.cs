@@ -1,7 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WordClient.Core.Models;
@@ -12,10 +13,21 @@ using WordServer.Api.Services;
 
 namespace WordServer.Api.Controllers
 {
+    [Authorize]
     [ApiController]
     [Route("api/[controller]")]
     public class ManagementController : ControllerBase
     {
+        private static readonly Dictionary<string, string> AllowedRoles = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Admin"] = "Admin",
+            ["Intern"] = "Intern",
+            ["User"] = "User",
+            ["Reviewer"] = "Reviewer"
+        };
+
+        private const int MinimumPasswordLength = 8;
+
         private readonly AppDbContext _db;
 
         public ManagementController(AppDbContext db)
@@ -23,6 +35,7 @@ namespace WordServer.Api.Controllers
             _db = db;
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpGet("users")]
         public async Task<IActionResult> GetUsers()
         {
@@ -43,6 +56,7 @@ namespace WordServer.Api.Controllers
             return Ok(users);
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpPost("users")]
         public async Task<IActionResult> CreateUser([FromBody] CreateUserRequest request)
         {
@@ -51,17 +65,46 @@ namespace WordServer.Api.Controllers
                 return BadRequest(new ErrorResponse { Error = "Username is required." });
             }
 
+            var requestedRole = string.IsNullOrWhiteSpace(request.Role) ? "User" : request.Role.Trim();
+            if (!AllowedRoles.TryGetValue(requestedRole, out var normalizedRole))
+            {
+                return BadRequest(new ErrorResponse
+                {
+                    Error = $"Invalid role '{requestedRole}'. Allowed roles: Admin, Intern, User, Reviewer."
+                });
+            }
+
+            string effectivePassword;
+            if (string.IsNullOrEmpty(request.Password))
+            {
+                effectivePassword = ApiKeyHelper.GenerateRandomPassword();
+            }
+            else if (request.Password.Length < MinimumPasswordLength)
+            {
+                return BadRequest(new ErrorResponse
+                {
+                    Error = $"Password must be at least {MinimumPasswordLength} characters long."
+                });
+            }
+            else
+            {
+                effectivePassword = request.Password;
+            }
+
             var username = request.Username.Trim();
             if (await _db.Users.AnyAsync(u => u.Username == username))
             {
                 return Conflict(new ErrorResponse { Error = $"User '{username}' already exists." });
             }
 
-            var apiKey = string.IsNullOrWhiteSpace(request.ApiKey)
-                ? $"ws-key-{Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant()}"
+            var rawApiKey = string.IsNullOrWhiteSpace(request.ApiKey)
+                ? ApiKeyHelper.GenerateApiKey()
                 : request.ApiKey.Trim();
 
-            if (await _db.Users.AnyAsync(u => u.ApiKey == apiKey))
+            var apiKeyPrefix = ApiKeyHelper.GetPrefix(rawApiKey);
+            var apiKeyHash = ApiKeyHelper.ComputeHash(rawApiKey);
+
+            if (await _db.Users.AnyAsync(u => u.ApiKeyHash == apiKeyHash))
             {
                 return Conflict(new ErrorResponse { Error = "Specified API key is already assigned to another user." });
             }
@@ -71,9 +114,11 @@ namespace WordServer.Api.Controllers
                 Username = username,
                 FullName = string.IsNullOrWhiteSpace(request.FullName) ? username : request.FullName.Trim(),
                 Email = request.Email?.Trim() ?? string.Empty,
-                Role = string.IsNullOrWhiteSpace(request.Role) ? "User" : request.Role.Trim(),
-                ApiKey = apiKey,
-                PasswordHash = PasswordHasher.HashPassword(string.IsNullOrWhiteSpace(request.Password) ? "123456" : request.Password),
+                Role = normalizedRole,
+                ApiKey = string.Empty,
+                ApiKeyPrefix = apiKeyPrefix,
+                ApiKeyHash = apiKeyHash,
+                PasswordHash = PasswordHasher.HashPassword(effectivePassword),
                 IsActive = true,
                 CreatedAt = DateTime.UtcNow
             };
@@ -81,6 +126,7 @@ namespace WordServer.Api.Controllers
             _db.Users.Add(user);
             await _db.SaveChangesAsync();
 
+            // Return plaintext API key ONCE upon creation; DB only stores ApiKeyPrefix + ApiKeyHash
             return CreatedAtAction(nameof(GetUsers), new { id = user.Id }, new
             {
                 user.Id,
@@ -89,11 +135,12 @@ namespace WordServer.Api.Controllers
                 user.Email,
                 user.Role,
                 user.IsActive,
-                user.ApiKey,
+                apiKey = rawApiKey,
                 user.CreatedAt
             });
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpPatch("users/{id:int}/status")]
         public async Task<IActionResult> UpdateUserStatus(int id, [FromBody] UpdateUserStatusRequest request)
         {
@@ -129,6 +176,7 @@ namespace WordServer.Api.Controllers
             return Ok(categories);
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpPost("categories")]
         public async Task<IActionResult> CreateCategory([FromBody] CreateCategoryRequest request)
         {
@@ -205,7 +253,7 @@ namespace WordServer.Api.Controllers
                 return NotFound(new ErrorResponse { Error = $"Document or template '{docId}' was not found." });
             }
 
-            var authUser = HttpContext.Items.TryGetValue(ApiKeyMiddleware.AuthenticatedUserItemKey, out var uObj)
+            var authUser = HttpContext.Items.TryGetValue(ApiKeyAuthenticationHandler.AuthenticatedUserItemKey, out var uObj)
                 ? uObj as UserEntity
                 : null;
 
@@ -270,6 +318,7 @@ namespace WordServer.Api.Controllers
             return Ok(settings);
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpPut("settings/{key}")]
         public async Task<IActionResult> UpsertSetting(string key, [FromBody] UpdateSettingRequest request)
         {

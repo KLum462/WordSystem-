@@ -62,14 +62,14 @@
       <form id="loginForm" class="form-stack">
         <label class="field">
           <span>Имя пользователя</span>
-          <input id="usernameInput" type="text" value="admin" autocomplete="username" required />
+          <input id="usernameInput" type="text" placeholder="Введите имя пользователя" autocomplete="username" required />
         </label>
         <label class="field">
           <span>Пароль</span>
-          <input id="passwordInput" type="password" value="admin123" autocomplete="current-password" required />
+          <input id="passwordInput" type="password" placeholder="Введите пароль" autocomplete="current-password" required />
         </label>
         <button class="btn btn-primary btn-full" type="submit">Войти</button>
-        <div class="form-note">Учебные учётные записи: <code>admin / admin123</code>, <code>ivan_intern / ivan123</code></div>
+        <div class="form-note">Используйте учётные данные, выданные администратором системы.</div>
       </form>
 
       <form id="apiKeyForm" class="form-stack hidden">
@@ -78,7 +78,7 @@
           <input id="apiKeyInput" type="password" placeholder="Введите API-ключ" required />
         </label>
         <button class="btn btn-primary btn-full" type="submit">Проверить ключ</button>
-        <div class="form-note">Ключ по умолчанию: <code>secret-internship-api-key-2026</code></div>
+        <div class="form-note">Введите персональный API-ключ, выданный администратором.</div>
       </form>
 
       <div id="authError" class="inline-error hidden"></div>
@@ -325,6 +325,7 @@
 
             <div class="insp-actions">
               <button id="createDocFromTplBtn" class="btn btn-primary btn-sm hidden" type="button">Создать документ</button>
+              <button id="batchGenerateBtn" class="btn btn-secondary btn-sm hidden" type="button">Пакетная генерация (ZIP)</button>
               <button id="deleteItemBtn" class="btn btn-danger-outline btn-sm" type="button">Удалить</button>
             </div>
 
@@ -468,6 +469,120 @@
         <div class="modal-footer">
           <button id="cancelImportBtn" class="btn btn-secondary" type="button">Отмена</button>
           <button id="submitImportBtn" class="btn btn-primary" type="submit">Импортировать в JSON</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Модальное окно визуального сравнения версий (Diff) -->
+  <div id="diffModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Сравнение версий документа">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog modal-dialog-wide">
+      <div class="modal-header">
+        <div>
+          <h2 id="diffModalTitle">Сравнение версий документа</h2>
+          <div id="diffModalSubtitle" class="modal-subtitle"></div>
+        </div>
+        <button id="closeDiffModalBtn" class="icon-close" type="button" aria-label="Закрыть">×</button>
+      </div>
+      <div class="diff-controls-bar">
+        <div class="diff-selectors">
+          <label class="diff-sel-label">
+            <span>Базовая:</span>
+            <select id="diffFromSelect" class="select-control select-compact"></select>
+          </label>
+          <span class="diff-arrow" aria-hidden="true">→</span>
+          <label class="diff-sel-label">
+            <span>Целевая:</span>
+            <select id="diffToSelect" class="select-control select-compact"></select>
+          </label>
+          <button id="diffReloadBtn" class="btn btn-secondary btn-sm" type="button">Сравнить</button>
+        </div>
+        <label class="toggle-check">
+          <input id="diffOnlyChangesInput" type="checkbox" />
+          <span>Только изменения</span>
+        </label>
+      </div>
+      <div id="diffSummaryBar" class="diff-summary-bar hidden"></div>
+      <div id="diffModalBody" class="modal-body diff-body">
+        <div class="empty-note">Загрузка сравнения...</div>
+      </div>
+      <div class="modal-footer modal-footer-bar">
+        <button id="closeDiffFooterBtn" class="btn btn-secondary" type="button">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно пакетной генерации .docx (Mail Merge -> ZIP) -->
+  <div id="batchModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Пакетная генерация .docx (ZIP)">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog modal-dialog-wide">
+      <div class="modal-header">
+        <div>
+          <h2>Пакетная генерация .docx (Mail Merge → ZIP)</h2>
+          <div id="batchModalSubtitle" class="modal-subtitle"></div>
+        </div>
+        <button id="closeBatchModalBtn" class="icon-close" type="button" aria-label="Закрыть">×</button>
+      </div>
+      <form id="batchForm" class="modal-body batch-modal-body form-stack">
+        <div id="batchFieldsBox" class="batch-fields-box hidden">
+          <div class="batch-fields-title">Поля шаблона (Content Controls Alias / Tag):</div>
+          <div id="batchFieldsChips" class="batch-fields-chips"></div>
+        </div>
+
+        <div class="underline-tabs" role="tablist">
+          <button id="batchTabJsonBtn" class="underline-tab active" type="button">JSON-массив строк</button>
+          <button id="batchTabCsvBtn" class="underline-tab" type="button">Загрузить .csv файл</button>
+        </div>
+
+        <div id="batchPaneJson" class="batch-input-pane">
+          <label class="field">
+            <span>Данные для подстановки (JSON-массив объектов, до 100 строк)</span>
+            <textarea id="batchJsonInput" class="batch-textarea" rows="7" spellcheck="false" placeholder='[{"заголовок НД": "Стандарт 1", "НД": "ГОСТ Р 1.0-2026"}]'></textarea>
+          </label>
+        </div>
+
+        <div id="batchPaneCsv" class="batch-input-pane hidden">
+          <div id="batchCsvDropZone" class="drop-zone">
+            <input id="batchCsvFileInput" type="file" accept=".csv,text/csv" />
+            <div class="drop-zone-text">
+              <strong>Выберите файл .csv</strong> (UTF-8, разделитель «,» или «;») либо перетащите его сюда
+            </div>
+            <div id="batchCsvFileInfo" class="drop-zone-file muted-file">Файл не выбран</div>
+          </div>
+          <div class="batch-csv-actions">
+            <button id="batchDownloadSampleCsvBtn" class="tool-btn tool-btn-labeled" type="button">Скачать пример .csv</button>
+            <span class="batch-hint">Первая строка CSV — заголовки колонок (Alias/Tag полей шаблона).</span>
+          </div>
+        </div>
+
+        <div id="batchPreviewWrap" class="batch-preview-wrap hidden">
+          <div class="batch-preview-head">
+            <span id="batchPreviewCount" class="batch-preview-count"></span>
+            <span id="batchPreviewCols" class="batch-preview-cols"></span>
+          </div>
+          <div class="batch-table-scroll">
+            <table id="batchPreviewTable" class="batch-preview-table"></table>
+          </div>
+        </div>
+
+        <div class="batch-options-grid">
+          <label class="field">
+            <span>Шаблон имени файла в архиве</span>
+            <input id="batchFileNameInput" type="text" value="{index}_{id}.docx" placeholder="{index}_{id}.docx" />
+            <span class="field-hint">Доступны плейсхолдеры: <code>{index}</code>, <code>{id}</code>, <code>{имя_колонки}</code></span>
+          </label>
+          <label class="toggle-check batch-register-check">
+            <input id="batchRegisterDocsInput" type="checkbox" />
+            <span>Зарегистрировать созданные документы в БД (таблица <code>Documents</code> + <code>v1</code>)</span>
+          </label>
+        </div>
+
+        <div id="batchError" class="inline-error hidden"></div>
+
+        <div class="modal-footer">
+          <button id="cancelBatchBtn" class="btn btn-secondary" type="button">Отмена</button>
+          <button id="submitBatchBtn" class="btn btn-primary" type="submit">Сформировать и скачать ZIP</button>
         </div>
       </form>
     </div>

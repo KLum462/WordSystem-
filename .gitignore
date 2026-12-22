@@ -47,3 +47,6 @@ publish/
 # Uploaded user files (keep directory placeholder)
 WordServer.Api/App_Data/uploads/*
 !WordServer.Api/App_Data/uploads/.gitkeep
+
+# Local environment secrets
+.env

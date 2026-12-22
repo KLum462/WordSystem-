@@ -125,6 +125,8 @@ namespace WordVstoAddIn
                 {
                     _addIn.Application = wordApp;
                 }
+                // OnConnection is invoked by Word on its main STA UI thread: create the hidden WinForms marshaller Handle here.
+                _addIn.InitializeUiMarshaller();
                 Globals.ThisAddIn = _addIn;
                 _addIn.ThisAddIn_Startup(this, EventArgs.Empty);
                 ClientLogger.LogInfo("ComAddInConnect connected to Microsoft Word.");

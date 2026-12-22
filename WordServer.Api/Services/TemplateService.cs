@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using WordClient.Core.Models;
@@ -91,6 +93,145 @@ namespace WordServer.Api.Services
                 Bytes = bytes,
                 ContentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 FileName = safeFileName
+            });
+        }
+
+        public async Task<ServiceResult<ExportedFileResult>> BatchGenerateZipAsync(
+            string templateId,
+            BatchGenerateRequest? request,
+            UserEntity? authUser = null)
+        {
+            if (string.IsNullOrWhiteSpace(templateId))
+            {
+                return ServiceResult<ExportedFileResult>.BadRequest("Template ID cannot be empty.");
+            }
+
+            if (!ValidationRules.IsValidSafeId(templateId))
+            {
+                return ServiceResult<ExportedFileResult>.BadRequest(ValidationRules.SafeIdErrorMessage);
+            }
+
+            if (request == null || request.Rows == null || request.Rows.Count == 0)
+            {
+                return ServiceResult<ExportedFileResult>.BadRequest("Batch generation requires a non-empty 'rows' array.");
+            }
+
+            if (request.Rows.Count > BatchGenerateRequest.MaxBatchRows)
+            {
+                return ServiceResult<ExportedFileResult>.BadRequest(
+                    $"Batch generation supports at most {BatchGenerateRequest.MaxBatchRows} rows per request (received {request.Rows.Count}).");
+            }
+
+            var entity = await _db.Templates.AsNoTracking().FirstOrDefaultAsync(t => t.Id == templateId);
+            if (entity == null)
+            {
+                return ServiceResult<ExportedFileResult>.NotFound($"Template '{templateId}' not found.");
+            }
+
+            var usedFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var docsToMirror = new List<DocumentDto>();
+            var usedDocIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (request.RegisterDocuments)
+            {
+                var existingIds = await _db.Documents.AsNoTracking().Select(d => d.Id).ToListAsync();
+                foreach (var existingId in existingIds)
+                {
+                    usedDocIds.Add(existingId);
+                }
+            }
+
+            var author = authUser != null
+                ? (!string.IsNullOrWhiteSpace(authUser.FullName) ? authUser.FullName : authUser.Username)
+                : "BatchGenerator";
+            var now = DateTime.UtcNow;
+
+            byte[] zipBytes;
+            using (var zipMs = new MemoryStream())
+            {
+                using (var archive = new ZipArchive(zipMs, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    for (int i = 0; i < request.Rows.Count; i++)
+                    {
+                        int rowIndex = i + 1;
+                        var rawRow = request.Rows[i] ?? new Dictionary<string, string>();
+                        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var kv in rawRow)
+                        {
+                            if (string.IsNullOrWhiteSpace(kv.Key)) continue;
+                            values[kv.Key.Trim()] = kv.Value ?? string.Empty;
+                        }
+
+                        var cloned = MapToDto(entity);
+                        ApplyMailMergeValues(cloned, values);
+
+                        var docxBytes = OpenXmlDocumentExporter.ExportTemplateToBytes(cloned);
+                        var entryName = BuildUniqueDocxFileName(request.FileNameTemplate, templateId, rowIndex, values, usedFileNames);
+
+                        var entry = archive.CreateEntry(entryName, CompressionLevel.Optimal);
+                        using (var es = entry.Open())
+                        {
+                            es.Write(docxBytes, 0, docxBytes.Length);
+                        }
+
+                        if (request.RegisterDocuments)
+                        {
+                            var docDto = BuildRegisteredDocumentDto(cloned, entity.Id, entity.Name, rowIndex, values, author, now, usedDocIds);
+                            var contentJson = JsonSerializer.Serialize(docDto.Content, JsonOptions);
+
+                            _db.Documents.Add(new DocumentEntity
+                            {
+                                Id = docDto.Id,
+                                Title = docDto.Title,
+                                MetadataJson = JsonSerializer.Serialize(docDto.Metadata, JsonOptions),
+                                ContentJson = contentJson,
+                                SettingsJson = JsonSerializer.Serialize(docDto.Settings, JsonOptions),
+                                CreatedAt = now
+                            });
+
+                            _db.Metadata.Add(new MetadataEntity
+                            {
+                                DocumentId = docDto.Id,
+                                Author = author,
+                                CreatedAt = now,
+                                Version = 1,
+                                Description = docDto.Metadata.Description
+                            });
+
+                            _db.DocumentVersions.Add(new DocumentVersionEntity
+                            {
+                                DocumentId = docDto.Id,
+                                VersionNumber = 1,
+                                Title = docDto.Title,
+                                ContentJson = contentJson,
+                                Author = author,
+                                ChangeNotes = docDto.Metadata.Description ?? $"Пакетная генерация из шаблона {entity.Id}",
+                                CreatedAt = now
+                            });
+
+                            docsToMirror.Add(docDto);
+                        }
+                    }
+                }
+
+                zipBytes = zipMs.ToArray();
+            }
+
+            if (request.RegisterDocuments && docsToMirror.Count > 0)
+            {
+                await _db.SaveChangesAsync();
+                foreach (var docDto in docsToMirror)
+                {
+                    await _jsonStorage.SaveDocumentJsonAsync(docDto);
+                }
+            }
+
+            var safeZipName = $"{JsonFileStorageService.SanitizeFileName(entity.Id)}-batch.zip";
+            return ServiceResult<ExportedFileResult>.Ok(new ExportedFileResult
+            {
+                Bytes = zipBytes,
+                ContentType = "application/zip",
+                FileName = safeZipName
             });
         }
 
@@ -396,6 +537,430 @@ namespace WordServer.Api.Services
                 Metadata = JsonSerializer.Deserialize<DocumentMetadataDto>(entity.MetadataJson, JsonOptions) ?? new DocumentMetadataDto(),
                 CreatedAt = entity.CreatedAt,
                 UpdatedAt = entity.UpdatedAt
+            };
+        }
+
+        private static readonly Regex FileNameTokenRegex = new(@"\{([^{}]+)\}", RegexOptions.Compiled);
+
+        private static void ApplyMailMergeValues(TemplateDto template, Dictionary<string, string> values)
+        {
+            if (values.Count == 0)
+            {
+                return;
+            }
+
+            if (template.Content != null)
+            {
+                if (template.Content.Blocks != null && template.Content.Blocks.Count > 0)
+                {
+                    ApplyToBlocks(template.Content.Blocks, values);
+                    SyncFlatCollectionsFromBlocks(template.Content);
+                }
+                else
+                {
+                    if (template.Content.Paragraphs != null)
+                    {
+                        foreach (var para in template.Content.Paragraphs)
+                        {
+                            ApplyToParagraph(para, null, values);
+                        }
+                    }
+
+                    if (template.Content.Tables != null)
+                    {
+                        foreach (var table in template.Content.Tables)
+                        {
+                            ApplyToTable(table, values);
+                        }
+                    }
+                }
+            }
+
+            ApplyToHeadersFooters(template.Settings?.HeadersFooters, values);
+        }
+
+        private static void ApplyToBlocks(List<DocumentBlockDto>? blocks, Dictionary<string, string> values)
+        {
+            if (blocks == null || blocks.Count == 0) return;
+
+            foreach (var block in blocks)
+            {
+                if (block == null) continue;
+
+                if (block.Paragraph != null)
+                {
+                    ApplyToParagraph(block.Paragraph, null, values);
+                }
+
+                if (block.Table != null)
+                {
+                    ApplyToTable(block.Table, values);
+                }
+
+                if (block.SectionBreak?.HeadersFooters != null)
+                {
+                    ApplyToHeadersFooters(block.SectionBreak.HeadersFooters, values);
+                }
+            }
+        }
+
+        private static void ApplyToHeadersFooters(HeadersFootersDto? hf, Dictionary<string, string> values)
+        {
+            if (hf == null) return;
+            ApplyToBlocks(hf.Header?.Blocks, values);
+            ApplyToBlocks(hf.FirstPageHeader?.Blocks, values);
+            ApplyToBlocks(hf.Footer?.Blocks, values);
+            ApplyToBlocks(hf.FirstPageFooter?.Blocks, values);
+        }
+
+        private static void ApplyToTable(TableDto? table, Dictionary<string, string> values)
+        {
+            if (table?.StructuredRows == null || table.StructuredRows.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var row in table.StructuredRows)
+            {
+                if (row?.Cells == null) continue;
+                foreach (var cell in row.Cells)
+                {
+                    if (cell == null) continue;
+
+                    if (cell.Paragraphs == null || cell.Paragraphs.Count == 0)
+                    {
+                        if (TryMatchContentControl(cell.ContentControl, values, out var cellVal))
+                        {
+                            cell.Paragraphs ??= new List<ParagraphDto>();
+                            cell.Paragraphs.Add(new ParagraphDto { Style = "Normal", Text = cellVal });
+                        }
+                        continue;
+                    }
+
+                    bool anyParagraphOwnCc = cell.Paragraphs.Any(p => p?.ContentControl != null);
+                    if (anyParagraphOwnCc)
+                    {
+                        foreach (var p in cell.Paragraphs)
+                        {
+                            if (p != null)
+                            {
+                                ApplyToParagraph(p, cell.ContentControl, values);
+                            }
+                        }
+                    }
+                    else if (TryMatchContentControl(cell.ContentControl, values, out var inheritedVal))
+                    {
+                        var firstPara = cell.Paragraphs.FirstOrDefault(p => p != null);
+                        if (firstPara != null)
+                        {
+                            UpdateParagraphTextLossless(firstPara, inheritedVal);
+                        }
+                    }
+                }
+            }
+
+            SyncTablePlainRows(table);
+        }
+
+        private static void ApplyToParagraph(ParagraphDto? para, ContentControlDto? inheritedCc, Dictionary<string, string> values)
+        {
+            if (para == null) return;
+
+            if (TryMatchContentControl(para.ContentControl, values, out var matchedVal) ||
+                TryMatchContentControl(inheritedCc, values, out matchedVal))
+            {
+                UpdateParagraphTextLossless(para, matchedVal);
+            }
+        }
+
+        private static bool TryMatchContentControl(ContentControlDto? cc, Dictionary<string, string> values, out string matchedValue)
+        {
+            matchedValue = string.Empty;
+            if (cc == null) return false;
+
+            if (!string.IsNullOrWhiteSpace(cc.Alias) && values.TryGetValue(cc.Alias.Trim(), out var aliasVal))
+            {
+                matchedValue = aliasVal;
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(cc.Tag) && values.TryGetValue(cc.Tag.Trim(), out var tagVal))
+            {
+                matchedValue = tagVal;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static void UpdateParagraphTextLossless(ParagraphDto para, string newText)
+        {
+            para.Text = newText;
+
+            bool hasImages = para.Runs != null && para.Runs.Any(r => r.Image != null && !string.IsNullOrWhiteSpace(r.Image.Base64Data));
+            bool hasFields = para.Runs != null && para.Runs.Any(r => !string.IsNullOrWhiteSpace(r.FieldCode));
+            bool hasMath = para.Runs != null && para.Runs.Any(r => !string.IsNullOrWhiteSpace(r.MathLatex));
+
+            para.IsEmpty = (string.IsNullOrWhiteSpace(newText) && !hasImages && !hasFields && !hasMath) ? true : null;
+
+            if (para.Runs != null && para.Runs.Count > 0)
+            {
+                var preservedSpecial = new List<TextRunDto>();
+                TextRunDto? templateRun = null;
+
+                foreach (var run in para.Runs)
+                {
+                    bool isSpecial = (run.Image != null && !string.IsNullOrWhiteSpace(run.Image.Base64Data))
+                                     || !string.IsNullOrWhiteSpace(run.FieldCode)
+                                     || !string.IsNullOrWhiteSpace(run.MathLatex);
+                    if (isSpecial)
+                    {
+                        preservedSpecial.Add(new TextRunDto
+                        {
+                            Text = !string.IsNullOrWhiteSpace(run.MathLatex) ? run.Text : string.Empty,
+                            FontName = run.FontName,
+                            FontSize = run.FontSize,
+                            Bold = run.Bold,
+                            Italic = run.Italic,
+                            Underline = run.Underline,
+                            AllCaps = run.AllCaps,
+                            ColorHex = run.ColorHex,
+                            LetterSpacingPt = run.LetterSpacingPt,
+                            FieldCode = run.FieldCode,
+                            MathLatex = run.MathLatex,
+                            MathDisplay = run.MathDisplay,
+                            Image = run.Image
+                        });
+                    }
+                    else if (templateRun == null)
+                    {
+                        templateRun = run;
+                    }
+                }
+
+                var nextRuns = new List<TextRunDto>(preservedSpecial);
+                if (newText.Length > 0 || preservedSpecial.Count == 0)
+                {
+                    nextRuns.Add(new TextRunDto
+                    {
+                        Text = newText,
+                        FontName = templateRun?.FontName,
+                        FontSize = templateRun?.FontSize,
+                        Bold = templateRun?.Bold,
+                        Italic = templateRun?.Italic,
+                        Underline = templateRun?.Underline,
+                        AllCaps = templateRun?.AllCaps,
+                        ColorHex = templateRun?.ColorHex,
+                        LetterSpacingPt = templateRun?.LetterSpacingPt
+                    });
+                }
+
+                para.Runs = nextRuns;
+            }
+        }
+
+        private static void SyncTablePlainRows(TableDto table)
+        {
+            if (table.StructuredRows == null || table.StructuredRows.Count == 0) return;
+
+            table.Rows = table.StructuredRows
+                .Select(row => (row.Cells ?? new List<TableCellDto>())
+                    .Select(cell => string.Join("\n",
+                        (cell.Paragraphs ?? new List<ParagraphDto>())
+                            .Select(p => p?.Text ?? string.Empty)
+                            .Where(t => !string.IsNullOrWhiteSpace(t))))
+                    .ToList())
+                .ToList();
+        }
+
+        private static void SyncFlatCollectionsFromBlocks(DocumentContentDto content)
+        {
+            if (content.Blocks == null || content.Blocks.Count == 0) return;
+
+            var flatParas = new List<ParagraphDto>();
+            var flatTables = new List<TableDto>();
+
+            foreach (var blk in content.Blocks)
+            {
+                var type = (blk?.Type ?? "paragraph").ToLowerInvariant();
+                if (type == "paragraph" && blk!.Paragraph != null)
+                {
+                    if (blk.Paragraph.IsEmpty != true || blk.Paragraph.ContentControl != null)
+                    {
+                        flatParas.Add(blk.Paragraph);
+                    }
+                }
+                else if (type == "table" && blk!.Table != null)
+                {
+                    flatTables.Add(blk.Table);
+                }
+            }
+
+            content.Paragraphs = flatParas;
+            content.Tables = flatTables;
+        }
+
+        private static string BuildUniqueDocxFileName(
+            string? fileNameTemplate,
+            string templateId,
+            int rowIndex,
+            Dictionary<string, string> values,
+            HashSet<string> usedNames)
+        {
+            var pattern = string.IsNullOrWhiteSpace(fileNameTemplate)
+                ? "{index}_{id}.docx"
+                : fileNameTemplate.Trim();
+
+            var expanded = FileNameTokenRegex.Replace(pattern, m =>
+            {
+                var token = m.Groups[1].Value.Trim();
+                if (string.Equals(token, "index", StringComparison.OrdinalIgnoreCase))
+                {
+                    return rowIndex.ToString();
+                }
+
+                if (string.Equals(token, "templateId", StringComparison.OrdinalIgnoreCase))
+                {
+                    return templateId;
+                }
+
+                if (string.Equals(token, "id", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (values.TryGetValue("id", out var rowId) && !string.IsNullOrWhiteSpace(rowId))
+                    {
+                        return rowId;
+                    }
+                    return templateId;
+                }
+
+                return values.TryGetValue(token, out var val) ? val : string.Empty;
+            });
+
+            if (expanded.EndsWith(".docx", StringComparison.OrdinalIgnoreCase))
+            {
+                expanded = expanded.Substring(0, expanded.Length - 5);
+            }
+
+            var invalidChars = Path.GetInvalidFileNameChars();
+            var sb = new System.Text.StringBuilder(expanded.Length);
+            bool prevUnderscore = false;
+            foreach (var ch in expanded)
+            {
+                if (ch == '/' || ch == '\\' || ch == ':' || Array.IndexOf(invalidChars, ch) >= 0)
+                {
+                    if (!prevUnderscore)
+                    {
+                        sb.Append('_');
+                        prevUnderscore = true;
+                    }
+                    continue;
+                }
+
+                if (char.IsWhiteSpace(ch))
+                {
+                    if (!prevUnderscore)
+                    {
+                        sb.Append('_');
+                        prevUnderscore = true;
+                    }
+                    continue;
+                }
+
+                sb.Append(ch);
+                prevUnderscore = ch == '_';
+            }
+
+            var safeBase = sb.ToString().Trim('.', '_', ' ');
+            while (safeBase.Contains(".."))
+            {
+                safeBase = safeBase.Replace("..", "_");
+            }
+
+            if (string.IsNullOrWhiteSpace(safeBase))
+            {
+                safeBase = $"{JsonFileStorageService.SanitizeFileName(templateId)}_{rowIndex}";
+            }
+
+            if (safeBase.Length > 100)
+            {
+                safeBase = safeBase.Substring(0, 100).TrimEnd('.', '_');
+            }
+
+            var candidate = $"{safeBase}.docx";
+            int suffix = 2;
+            while (!usedNames.Add(candidate))
+            {
+                candidate = $"{safeBase}_{suffix}.docx";
+                suffix++;
+            }
+
+            return candidate;
+        }
+
+        private static DocumentDto BuildRegisteredDocumentDto(
+            TemplateDto cloned,
+            string templateId,
+            string templateName,
+            int rowIndex,
+            Dictionary<string, string> values,
+            string author,
+            DateTime now,
+            HashSet<string> usedDocIds)
+        {
+            string? preferredId = null;
+            if (values.TryGetValue("documentId", out var rowDocId) && ValidationRules.IsValidSafeId(rowDocId.Trim()))
+            {
+                preferredId = rowDocId.Trim();
+            }
+            else if (values.TryGetValue("id", out var rowId) && ValidationRules.IsValidSafeId(rowId.Trim()))
+            {
+                preferredId = rowId.Trim();
+            }
+
+            string docId;
+            if (!string.IsNullOrWhiteSpace(preferredId) && usedDocIds.Add(preferredId))
+            {
+                docId = preferredId;
+            }
+            else
+            {
+                do
+                {
+                    var shortGuid = Guid.NewGuid().ToString("N").Substring(0, 8);
+                    docId = $"doc-batch-{rowIndex}-{shortGuid}";
+                }
+                while (!usedDocIds.Add(docId));
+            }
+
+            string title = $"{templateName} #{rowIndex}";
+            foreach (var key in new[] { "title", "заголовок НД", "название", "name" })
+            {
+                if (values.TryGetValue(key, out var candidateTitle) && !string.IsNullOrWhiteSpace(candidateTitle))
+                {
+                    title = candidateTitle.Trim();
+                    break;
+                }
+            }
+
+            if (title.Length > ValidationRules.MaxTitleOrNameLength)
+            {
+                title = title.Substring(0, ValidationRules.MaxTitleOrNameLength);
+            }
+
+            return new DocumentDto
+            {
+                Id = docId,
+                Title = title,
+                Metadata = new DocumentMetadataDto
+                {
+                    Author = author,
+                    CreatedAt = now.ToString("O"),
+                    Description = $"Пакетная генерация из шаблона {templateId} (строка #{rowIndex})",
+                    Version = 1,
+                    TemplateSource = templateId
+                },
+                Content = cloned.Content ?? new DocumentContentDto(),
+                Settings = cloned.Settings ?? new DocumentSettingsDto()
             };
         }
     }

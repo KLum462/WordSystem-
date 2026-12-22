@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using WordClient.Core.Models;
 using WordClient.Core.Operations;
@@ -44,7 +45,7 @@ namespace WordVstoAddIn
             string serverUrl,
             string defaultUsername,
             string currentApiKey,
-            Func<(string Username, string CurrentPassword, string NewPassword), string?> onChangePasswordRequested)
+            Func<(string Username, string CurrentPassword, string NewPassword), Task<string?>> onChangePasswordRequested)
         {
             using var form = new Form
             {
@@ -120,19 +121,66 @@ namespace WordVstoAddIn
                 Top = 232,
                 Width = 145
             };
-            btnChangePass.Click += (_, _) =>
+            var btnOk = new Button { Text = "Войти", Left = 248, Top = 232, Width = 86, DialogResult = DialogResult.OK };
+            var btnCancel = new Button { Text = "Отмена", Left = 342, Top = 232, Width = 86, DialogResult = DialogResult.Cancel };
+
+            btnChangePass.Click += async (_, _) =>
             {
                 var cp = PromptChangePassword(txtUser.Text.Trim());
                 if (cp == null) return;
-                var resultMsg = onChangePasswordRequested(cp.Value);
-                if (!string.IsNullOrWhiteSpace(resultMsg))
+
+                var originalText = btnChangePass.Text;
+                btnChangePass.Enabled = false;
+                btnOk.Enabled = false;
+                btnChangePass.Text = "Сохранение...";
+                form.UseWaitCursor = true;
+
+                void RunOnFormUi(Action uiAction)
                 {
-                    MessageBox.Show(resultMsg, "Смена пароля", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (form.IsDisposed || !form.IsHandleCreated) return;
+                    try
+                    {
+                        if (form.InvokeRequired)
+                        {
+                            form.Invoke(uiAction);
+                        }
+                        else
+                        {
+                            uiAction();
+                        }
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                    catch (InvalidOperationException)
+                    {
+                    }
+                }
+
+                try
+                {
+                    var resultMsg = await onChangePasswordRequested(cp.Value);
+                    if (!string.IsNullOrWhiteSpace(resultMsg))
+                    {
+                        RunOnFormUi(() => MessageBox.Show(form, resultMsg, "Смена пароля", MessageBoxButtons.OK, MessageBoxIcon.Information));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ClientLogger.LogError("Ribbon ChangePassword error", ex);
+                    RunOnFormUi(() => MessageBox.Show(form, $"Ошибка смены пароля: {ex.Message}", "Смена пароля", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                }
+                finally
+                {
+                    RunOnFormUi(() =>
+                    {
+                        form.UseWaitCursor = false;
+                        btnChangePass.Text = originalText;
+                        btnChangePass.Enabled = true;
+                        btnOk.Enabled = true;
+                    });
                 }
             };
-
-            var btnOk = new Button { Text = "Войти", Left = 248, Top = 232, Width = 86, DialogResult = DialogResult.OK };
-            var btnCancel = new Button { Text = "Отмена", Left = 342, Top = 232, Width = 86, DialogResult = DialogResult.Cancel };
 
             form.Controls.AddRange(new Control[]
             {

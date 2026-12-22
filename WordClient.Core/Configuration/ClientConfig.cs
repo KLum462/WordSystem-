@@ -2,16 +2,21 @@ using System;
 using System.Configuration;
 using System.IO;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace WordClient.Core.Configuration
 {
     public class ClientConfig
     {
+        private const string DpapiPrefix = "dpapi:";
+        private static readonly byte[] DpapiEntropy = Encoding.UTF8.GetBytes("WordSystem.ClientConfig.ApiKey.v1");
+
         public static string? SessionApiKey { get; set; }
         public static string? SessionUsername { get; set; }
 
         public string ServerUrl { get; set; } = "http://localhost:5000";
-        public string ApiKey { get; set; } = "secret-internship-api-key-2026";
+        public string ApiKey { get; set; } = string.Empty;
         public int TimeoutSeconds { get; set; } = 30;
         public int MaxRetries { get; set; } = 3;
         public long MaxFileSizeBytes { get; set; } = 104857600; // 100 MB
@@ -69,18 +74,7 @@ namespace WordClient.Core.Configuration
                 {
                     if (!string.IsNullOrWhiteSpace(configPath) && File.Exists(configPath))
                     {
-                        var fileMap = new ExeConfigurationFileMap { ExeConfigFilename = configPath };
-                        var mappedConfig = ConfigurationManager.OpenMappedExeConfiguration(fileMap, ConfigurationUserLevel.None);
-                        if (mappedConfig.AppSettings?.Settings["ApiKey"] != null)
-                        {
-                            mappedConfig.AppSettings.Settings["ApiKey"].Value = SessionApiKey;
-                        }
-                        else
-                        {
-                            mappedConfig.AppSettings?.Settings.Add("ApiKey", SessionApiKey);
-                        }
-                        mappedConfig.Save(ConfigurationSaveMode.Modified);
-                        return true;
+                        return TrySaveApiKeyToFile(configPath, SessionApiKey);
                     }
                 }
             }
@@ -91,6 +85,33 @@ namespace WordClient.Core.Configuration
             return false;
         }
 
+        public static bool TrySaveApiKeyToFile(string configFilePath, string apiKey)
+        {
+            if (string.IsNullOrWhiteSpace(configFilePath) || string.IsNullOrWhiteSpace(apiKey) || !File.Exists(configFilePath))
+                return false;
+
+            try
+            {
+                var storedValue = ProtectApiKey(apiKey.Trim());
+                var fileMap = new ExeConfigurationFileMap { ExeConfigFilename = configFilePath };
+                var mappedConfig = ConfigurationManager.OpenMappedExeConfiguration(fileMap, ConfigurationUserLevel.None);
+                if (mappedConfig.AppSettings?.Settings["ApiKey"] != null)
+                {
+                    mappedConfig.AppSettings.Settings["ApiKey"].Value = storedValue;
+                }
+                else
+                {
+                    mappedConfig.AppSettings?.Settings.Add("ApiKey", storedValue);
+                }
+                mappedConfig.Save(ConfigurationSaveMode.Modified);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static ClientConfig LoadFromFile(string configFilePath)
         {
             var config = new ClientConfig();
@@ -99,6 +120,85 @@ namespace WordClient.Core.Configuration
                 TryApplyFromMappedConfig(config, configFilePath);
             }
             return config;
+        }
+
+        public static string ProtectApiKey(string plainApiKey)
+        {
+            if (string.IsNullOrWhiteSpace(plainApiKey))
+                return string.Empty;
+
+            var trimmed = plainApiKey.Trim();
+            if (trimmed.StartsWith(DpapiPrefix, StringComparison.OrdinalIgnoreCase))
+                return trimmed;
+
+#if NET48
+            try
+            {
+                var rawBytes = Encoding.UTF8.GetBytes(trimmed);
+                var protectedBytes = ProtectedData.Protect(rawBytes, DpapiEntropy, DataProtectionScope.CurrentUser);
+                return DpapiPrefix + Convert.ToBase64String(protectedBytes);
+            }
+            catch
+            {
+                return trimmed;
+            }
+#else
+            if (OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    var rawBytes = Encoding.UTF8.GetBytes(trimmed);
+                    var protectedBytes = ProtectedData.Protect(rawBytes, DpapiEntropy, DataProtectionScope.CurrentUser);
+                    return DpapiPrefix + Convert.ToBase64String(protectedBytes);
+                }
+                catch
+                {
+                    return trimmed;
+                }
+            }
+
+            return trimmed;
+#endif
+        }
+
+        public static string UnprotectApiKey(string storedApiKey)
+        {
+            if (string.IsNullOrWhiteSpace(storedApiKey))
+                return string.Empty;
+
+            var trimmed = storedApiKey.Trim();
+            if (!trimmed.StartsWith(DpapiPrefix, StringComparison.OrdinalIgnoreCase))
+                return trimmed;
+
+            var payload = trimmed.Substring(DpapiPrefix.Length);
+#if NET48
+            try
+            {
+                var protectedBytes = Convert.FromBase64String(payload);
+                var rawBytes = ProtectedData.Unprotect(protectedBytes, DpapiEntropy, DataProtectionScope.CurrentUser);
+                return Encoding.UTF8.GetString(rawBytes);
+            }
+            catch
+            {
+                return string.Empty;
+            }
+#else
+            if (OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    var protectedBytes = Convert.FromBase64String(payload);
+                    var rawBytes = ProtectedData.Unprotect(protectedBytes, DpapiEntropy, DataProtectionScope.CurrentUser);
+                    return Encoding.UTF8.GetString(rawBytes);
+                }
+                catch
+                {
+                    return string.Empty;
+                }
+            }
+
+            return string.Empty;
+#endif
         }
 
         private static string[] GetCandidateConfigPaths(Assembly? callingAssembly)
@@ -155,7 +255,11 @@ namespace WordClient.Core.Configuration
 
             var apiKey = getValue("ApiKey");
             if (!string.IsNullOrWhiteSpace(apiKey))
-                config.ApiKey = apiKey!.Trim();
+            {
+                var decoded = UnprotectApiKey(apiKey!);
+                if (!string.IsNullOrWhiteSpace(decoded))
+                    config.ApiKey = decoded;
+            }
 
             var timeoutStr = getValue("TimeoutSeconds");
             if (int.TryParse(timeoutStr, out int timeout) && timeout > 0)

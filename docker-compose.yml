@@ -4,15 +4,21 @@ services:
     container_name: wordsystem-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: WordSystemDb
-      POSTGRES_USER: wordsystem
-      POSTGRES_PASSWORD: wordsystem_dev_password
+      POSTGRES_DB: ${POSTGRES_DB:-WordSystemDb}
+      POSTGRES_USER: ${POSTGRES_USER:-wordsystem}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wordsystem_dev_password}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - wordsystem_pgdata:/var/lib/postgresql/data
+    mem_limit: 512m
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U wordsystem -d WordSystemDb"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wordsystem} -d ${POSTGRES_DB:-WordSystemDb}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -31,11 +37,17 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       DatabaseProvider: Postgres
-      ConnectionStrings__PostgresConnection: "Host=postgres;Port=5432;Database=WordSystemDb;Username=wordsystem;Password=wordsystem_dev_password"
+      ConnectionStrings__PostgresConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-WordSystemDb};Username=${POSTGRES_USER:-wordsystem};Password=${POSTGRES_PASSWORD:-wordsystem_dev_password}"
       Storage__MirrorJsonToDisk: "false"
     volumes:
       - wordsystem_uploads:/app/App_Data/uploads
       - wordsystem_logs:/app/logs
+    mem_limit: 1024m
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1024M
 
 volumes:
   wordsystem_pgdata:

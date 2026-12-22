@@ -2,8 +2,12 @@ using System;
 using System.IO;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -83,8 +87,49 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 // Register domain & application services
 builder.Services.AddSingleton<TextProcessingService>();
 builder.Services.AddSingleton<JsonFileStorageService>();
+builder.Services.AddSingleton<SessionTokenService>();
 builder.Services.AddScoped<ITemplateService, TemplateService>();
 builder.Services.AddScoped<IDocumentService, DocumentService>();
+
+// Configure API Key Authentication & RBAC Authorization
+builder.Services.AddAuthentication(options =>
+    {
+        options.DefaultAuthenticateScheme = ApiKeyAuthenticationHandler.SchemeName;
+        options.DefaultChallengeScheme = ApiKeyAuthenticationHandler.SchemeName;
+        options.DefaultForbidScheme = ApiKeyAuthenticationHandler.SchemeName;
+    })
+    .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(
+        ApiKeyAuthenticationHandler.SchemeName,
+        _ => { });
+
+builder.Services.AddAuthorization();
+
+// Configure Rate Limiting for authentication endpoints
+const string loginRateLimitPolicy = "login";
+var loginRateLimitPerMinute = Math.Max(1, builder.Configuration.GetValue<int>("Security:LoginRateLimitPerMinute", 10));
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        context.HttpContext.Response.ContentType = "application/json";
+        await context.HttpContext.Response.WriteAsync(
+            JsonSerializer.Serialize(new { error = "Too many login attempts. Please try again later." }),
+            cancellationToken);
+    };
+
+    options.AddPolicy(loginRateLimitPolicy, httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = loginRateLimitPerMinute,
+                Window = TimeSpan.FromMinutes(1),
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0
+            }));
+});
 
 // Configure Controllers
 builder.Services.AddControllers()
@@ -176,8 +221,9 @@ app.UseStaticFiles();
 
 app.UseRouting();
 
-// API Key Authentication middleware
-app.UseMiddleware<ApiKeyMiddleware>();
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseRateLimiter();
 
 app.MapControllers();
 

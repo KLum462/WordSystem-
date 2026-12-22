@@ -248,6 +248,11 @@ namespace WordServer.Api.Services
                 return ServiceResult<DocumentDto>.NotFound($"Document '{id}' was not found.");
             }
 
+            if (!CanModifyDocument(entity, authUser))
+            {
+                return ServiceResult<DocumentDto>.Forbidden("Only an Admin or the document author can update this document.");
+            }
+
             var latestVersion = await _db.DocumentVersions
                 .Where(v => v.DocumentId == id)
                 .MaxAsync(v => (int?)v.VersionNumber) ?? 1;
@@ -306,7 +311,7 @@ namespace WordServer.Api.Services
             return ServiceResult<DocumentDto>.Ok(responseDto);
         }
 
-        public async Task<ServiceResult<bool>> DeleteAsync(string id)
+        public async Task<ServiceResult<bool>> DeleteAsync(string id, UserEntity? authUser = null)
         {
             if (string.IsNullOrWhiteSpace(id))
             {
@@ -322,6 +327,11 @@ namespace WordServer.Api.Services
             if (entity == null)
             {
                 return ServiceResult<bool>.NotFound($"Document '{id}' was not found.");
+            }
+
+            if (!CanModifyDocument(entity, authUser))
+            {
+                return ServiceResult<bool>.Forbidden("Only an Admin or the document author can delete this document.");
             }
 
             var versions = await _db.DocumentVersions.Where(v => v.DocumentId == id).ToListAsync();
@@ -354,6 +364,11 @@ namespace WordServer.Api.Services
             if (entity == null)
             {
                 return ServiceResult<DocumentDto>.NotFound($"Document '{id}' was not found.");
+            }
+
+            if (!CanModifyDocument(entity, authUser))
+            {
+                return ServiceResult<DocumentDto>.Forbidden("Only an Admin or the document author can update this document.");
             }
 
             var version = await _db.DocumentVersions
@@ -437,6 +452,75 @@ namespace WordServer.Api.Services
 
             await _jsonStorage.SaveDocumentJsonAsync(responseDto);
             return ServiceResult<DocumentDto>.Ok(responseDto);
+        }
+
+        public async Task<ServiceResult<DocumentVersionDiffDto>> GetVersionDiffAsync(string documentId, int fromVersion, int toVersion)
+        {
+            if (string.IsNullOrWhiteSpace(documentId))
+            {
+                return ServiceResult<DocumentVersionDiffDto>.BadRequest("Document ID cannot be empty.");
+            }
+
+            if (!ValidationRules.IsValidSafeId(documentId))
+            {
+                return ServiceResult<DocumentVersionDiffDto>.BadRequest(ValidationRules.SafeIdErrorMessage);
+            }
+
+            if (fromVersion <= 0 || toVersion <= 0)
+            {
+                return ServiceResult<DocumentVersionDiffDto>.BadRequest("Version numbers must be positive integers.");
+            }
+
+            var docExists = await _db.Documents.AsNoTracking().AnyAsync(d => d.Id == documentId);
+            if (!docExists)
+            {
+                return ServiceResult<DocumentVersionDiffDto>.NotFound($"Document '{documentId}' was not found.");
+            }
+
+            var versions = await _db.DocumentVersions
+                .AsNoTracking()
+                .Where(v => v.DocumentId == documentId && (v.VersionNumber == fromVersion || v.VersionNumber == toVersion))
+                .ToListAsync();
+
+            var fromEntity = versions.FirstOrDefault(v => v.VersionNumber == fromVersion);
+            if (fromEntity == null)
+            {
+                return ServiceResult<DocumentVersionDiffDto>.NotFound($"Version {fromVersion} for document '{documentId}' was not found.");
+            }
+
+            var toEntity = versions.FirstOrDefault(v => v.VersionNumber == toVersion);
+            if (toEntity == null)
+            {
+                return ServiceResult<DocumentVersionDiffDto>.NotFound($"Version {toVersion} for document '{documentId}' was not found.");
+            }
+
+            var fromContent = DeserializeContentSafe(fromEntity.ContentJson);
+            var toContent = DeserializeContentSafe(toEntity.ContentJson);
+
+            var oldBlocks = ExtractComparableBlocks(fromContent);
+            var newBlocks = ExtractComparableBlocks(toContent);
+            var diffBlocks = ComputeBlockDiff(oldBlocks, newBlocks);
+
+            var diff = new DocumentVersionDiffDto
+            {
+                DocumentId = documentId,
+                FromVersion = fromVersion,
+                ToVersion = toVersion,
+                FromTitle = fromEntity.Title ?? string.Empty,
+                ToTitle = toEntity.Title ?? string.Empty,
+                TitleChanged = !string.Equals(fromEntity.Title ?? string.Empty, toEntity.Title ?? string.Empty, StringComparison.Ordinal),
+                FromAuthor = fromEntity.Author,
+                ToAuthor = toEntity.Author,
+                FromCreatedAt = fromEntity.CreatedAt,
+                ToCreatedAt = toEntity.CreatedAt,
+                AddedCount = diffBlocks.Count(b => b.Status == "added"),
+                RemovedCount = diffBlocks.Count(b => b.Status == "removed"),
+                ModifiedCount = diffBlocks.Count(b => b.Status == "modified"),
+                UnchangedCount = diffBlocks.Count(b => b.Status == "unchanged"),
+                Blocks = diffBlocks
+            };
+
+            return ServiceResult<DocumentVersionDiffDto>.Ok(diff);
         }
 
         public async Task<ServiceResult<DocumentProcessResponse>> ProcessAsync(
@@ -686,6 +770,40 @@ namespace WordServer.Api.Services
             });
         }
 
+        private static bool CanModifyDocument(DocumentEntity entity, UserEntity? authUser)
+        {
+            if (authUser == null)
+            {
+                return true;
+            }
+
+            if (string.Equals(authUser.Role, "Admin", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var meta = JsonSerializer.Deserialize<DocumentMetadataDto>(entity.MetadataJson, JsonOptions);
+            var existingAuthor = meta?.Author?.Trim();
+            if (string.IsNullOrWhiteSpace(existingAuthor))
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(authUser.Username) &&
+                string.Equals(existingAuthor, authUser.Username.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(authUser.FullName) &&
+                string.Equals(existingAuthor, authUser.FullName.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
         private static string ResolveAuthor(UserEntity? authUser, string? requestedAuthor, string? fallbackAuthor)
         {
             if (authUser != null)
@@ -734,6 +852,771 @@ namespace WordServer.Api.Services
                 Content = JsonSerializer.Deserialize<DocumentContentDto>(entity.ContentJson, JsonOptions) ?? new DocumentContentDto(),
                 Settings = JsonSerializer.Deserialize<DocumentSettingsDto>(entity.SettingsJson, JsonOptions) ?? new DocumentSettingsDto()
             };
+        }
+
+        private sealed class ComparableBlock
+        {
+            public string BlockType { get; init; } = "paragraph";
+            public int Index { get; init; }
+            public string? Style { get; init; }
+            public string Text { get; init; } = string.Empty;
+            public string? TableName { get; init; }
+            public List<List<string>>? Cells { get; init; }
+        }
+
+        private enum RawDiffKind { Unchanged, Removed, Added }
+
+        private readonly struct RawDiffOp
+        {
+            public RawDiffKind Kind { get; init; }
+            public ComparableBlock? OldBlock { get; init; }
+            public ComparableBlock? NewBlock { get; init; }
+        }
+
+        private static DocumentContentDto DeserializeContentSafe(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return new DocumentContentDto();
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize<DocumentContentDto>(json, JsonOptions) ?? new DocumentContentDto();
+            }
+            catch
+            {
+                return new DocumentContentDto();
+            }
+        }
+
+        private static List<ComparableBlock> ExtractComparableBlocks(DocumentContentDto content)
+        {
+            var result = new List<ComparableBlock>();
+            int idx = 0;
+
+            if (content.Blocks != null && content.Blocks.Count > 0)
+            {
+                foreach (var block in content.Blocks)
+                {
+                    if (block == null) continue;
+                    var type = (block.Type ?? "paragraph").ToLowerInvariant();
+                    if (type == "paragraph" && block.Paragraph != null)
+                    {
+                        var text = block.Paragraph.Text ?? string.Empty;
+                        if (block.Paragraph.IsEmpty == true && string.IsNullOrEmpty(text))
+                        {
+                            continue;
+                        }
+
+                        result.Add(new ComparableBlock
+                        {
+                            BlockType = "paragraph",
+                            Index = idx++,
+                            Style = block.Paragraph.Style,
+                            Text = text
+                        });
+                    }
+                    else if (type == "table" && block.Table != null)
+                    {
+                        var cells = ExtractTableCells(block.Table);
+                        result.Add(new ComparableBlock
+                        {
+                            BlockType = "table",
+                            Index = idx++,
+                            TableName = string.IsNullOrWhiteSpace(block.Table.Name) ? $"Table{idx}" : block.Table.Name,
+                            Text = string.Join("\n", cells.Select(r => string.Join(" | ", r))),
+                            Cells = cells
+                        });
+                    }
+                }
+
+                return result;
+            }
+
+            if (content.Paragraphs != null)
+            {
+                foreach (var p in content.Paragraphs)
+                {
+                    if (p == null) continue;
+                    var text = p.Text ?? string.Empty;
+                    if (p.IsEmpty == true && string.IsNullOrEmpty(text))
+                    {
+                        continue;
+                    }
+
+                    result.Add(new ComparableBlock
+                    {
+                        BlockType = "paragraph",
+                        Index = idx++,
+                        Style = p.Style,
+                        Text = text
+                    });
+                }
+            }
+
+            if (content.Tables != null)
+            {
+                int tNum = 1;
+                foreach (var t in content.Tables)
+                {
+                    if (t == null) continue;
+                    var cells = ExtractTableCells(t);
+                    result.Add(new ComparableBlock
+                    {
+                        BlockType = "table",
+                        Index = idx++,
+                        TableName = string.IsNullOrWhiteSpace(t.Name) ? $"Table{tNum}" : t.Name,
+                        Text = string.Join("\n", cells.Select(r => string.Join(" | ", r))),
+                        Cells = cells
+                    });
+                    tNum++;
+                }
+            }
+
+            return result;
+        }
+
+        private static List<List<string>> ExtractTableCells(TableDto table)
+        {
+            if (table.StructuredRows != null && table.StructuredRows.Count > 0)
+            {
+                var rows = new List<List<string>>(table.StructuredRows.Count);
+                foreach (var sr in table.StructuredRows)
+                {
+                    var row = new List<string>(sr.Cells?.Count ?? 0);
+                    if (sr.Cells != null)
+                    {
+                        foreach (var cell in sr.Cells)
+                        {
+                            var cellText = cell.Paragraphs != null
+                                ? string.Join("\n", cell.Paragraphs.Select(p => p.Text ?? string.Empty).Where(t => t.Length > 0))
+                                : string.Empty;
+                            row.Add(cellText);
+                        }
+                    }
+                    rows.Add(row);
+                }
+                return rows;
+            }
+
+            if (table.Rows != null && table.Rows.Count > 0)
+            {
+                return table.Rows
+                    .Select(r => r == null ? new List<string>() : r.Select(c => c ?? string.Empty).ToList())
+                    .ToList();
+            }
+
+            return new List<List<string>>();
+        }
+
+        private static bool BlocksEqual(ComparableBlock a, ComparableBlock b)
+        {
+            if (!string.Equals(a.BlockType, b.BlockType, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (a.BlockType == "table")
+            {
+                return TableCellsEqual(a.Cells, b.Cells);
+            }
+
+            return string.Equals(a.Text, b.Text, StringComparison.Ordinal);
+        }
+
+        private static bool TableCellsEqual(List<List<string>>? a, List<List<string>>? b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null || a.Count != b.Count) return false;
+            for (int r = 0; r < a.Count; r++)
+            {
+                if (!RowCellsEqual(a[r], b[r])) return false;
+            }
+            return true;
+        }
+
+        private static bool RowCellsEqual(List<string>? a, List<string>? b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null || a.Count != b.Count) return false;
+            for (int c = 0; c < a.Count; c++)
+            {
+                if (!string.Equals(a[c], b[c], StringComparison.Ordinal)) return false;
+            }
+            return true;
+        }
+
+        private static List<DiffBlockItemDto> ComputeBlockDiff(List<ComparableBlock> oldBlocks, List<ComparableBlock> newBlocks)
+        {
+            var rawOps = ComputeLcsOps(oldBlocks, newBlocks, BlocksEqual);
+            var output = new List<DiffBlockItemDto>();
+
+            int i = 0;
+            while (i < rawOps.Count)
+            {
+                if (rawOps[i].Kind == RawDiffKind.Unchanged)
+                {
+                    output.Add(BuildUnchangedBlockDto(rawOps[i].OldBlock!, rawOps[i].NewBlock!));
+                    i++;
+                    continue;
+                }
+
+                // Collect contiguous hunk of Removed / Added ops
+                var removed = new List<ComparableBlock>();
+                var added = new List<ComparableBlock>();
+                while (i < rawOps.Count && rawOps[i].Kind != RawDiffKind.Unchanged)
+                {
+                    if (rawOps[i].Kind == RawDiffKind.Removed && rawOps[i].OldBlock != null)
+                    {
+                        removed.Add(rawOps[i].OldBlock!);
+                    }
+                    else if (rawOps[i].Kind == RawDiffKind.Added && rawOps[i].NewBlock != null)
+                    {
+                        added.Add(rawOps[i].NewBlock!);
+                    }
+                    i++;
+                }
+
+                EmitHunkDiffBlocks(removed, added, output);
+            }
+
+            return output;
+        }
+
+        private static List<RawDiffOp> ComputeLcsOps(
+            IReadOnlyList<ComparableBlock> oldList,
+            IReadOnlyList<ComparableBlock> newList,
+            Func<ComparableBlock, ComparableBlock, bool> equals)
+        {
+            int n = oldList.Count;
+            int m = newList.Count;
+
+            int prefix = 0;
+            while (prefix < n && prefix < m && equals(oldList[prefix], newList[prefix]))
+            {
+                prefix++;
+            }
+
+            int suffix = 0;
+            while (suffix < n - prefix && suffix < m - prefix && equals(oldList[n - 1 - suffix], newList[m - 1 - suffix]))
+            {
+                suffix++;
+            }
+
+            var ops = new List<RawDiffOp>(n + m);
+            for (int k = 0; k < prefix; k++)
+            {
+                ops.Add(new RawDiffOp { Kind = RawDiffKind.Unchanged, OldBlock = oldList[k], NewBlock = newList[k] });
+            }
+
+            int midN = n - prefix - suffix;
+            int midM = m - prefix - suffix;
+
+            if (midN > 0 && midM > 0)
+            {
+                if ((long)midN * midM <= 4_000_000L)
+                {
+                    var dp = new int[midN + 1, midM + 1];
+                    for (int r = midN - 1; r >= 0; r--)
+                    {
+                        for (int c = midM - 1; c >= 0; c--)
+                        {
+                            if (equals(oldList[prefix + r], newList[prefix + c]))
+                            {
+                                dp[r, c] = dp[r + 1, c + 1] + 1;
+                            }
+                            else
+                            {
+                                dp[r, c] = Math.Max(dp[r + 1, c], dp[r, c + 1]);
+                            }
+                        }
+                    }
+
+                    int x = 0, y = 0;
+                    while (x < midN && y < midM)
+                    {
+                        if (equals(oldList[prefix + x], newList[prefix + y]))
+                        {
+                            ops.Add(new RawDiffOp { Kind = RawDiffKind.Unchanged, OldBlock = oldList[prefix + x], NewBlock = newList[prefix + y] });
+                            x++;
+                            y++;
+                        }
+                        else if (dp[x + 1, y] >= dp[x, y + 1])
+                        {
+                            ops.Add(new RawDiffOp { Kind = RawDiffKind.Removed, OldBlock = oldList[prefix + x] });
+                            x++;
+                        }
+                        else
+                        {
+                            ops.Add(new RawDiffOp { Kind = RawDiffKind.Added, NewBlock = newList[prefix + y] });
+                            y++;
+                        }
+                    }
+
+                    while (x < midN)
+                    {
+                        ops.Add(new RawDiffOp { Kind = RawDiffKind.Removed, OldBlock = oldList[prefix + x] });
+                        x++;
+                    }
+                    while (y < midM)
+                    {
+                        ops.Add(new RawDiffOp { Kind = RawDiffKind.Added, NewBlock = newList[prefix + y] });
+                        y++;
+                    }
+                }
+                else
+                {
+                    for (int x = 0; x < midN; x++)
+                    {
+                        ops.Add(new RawDiffOp { Kind = RawDiffKind.Removed, OldBlock = oldList[prefix + x] });
+                    }
+                    for (int y = 0; y < midM; y++)
+                    {
+                        ops.Add(new RawDiffOp { Kind = RawDiffKind.Added, NewBlock = newList[prefix + y] });
+                    }
+                }
+            }
+            else if (midN > 0)
+            {
+                for (int x = 0; x < midN; x++)
+                {
+                    ops.Add(new RawDiffOp { Kind = RawDiffKind.Removed, OldBlock = oldList[prefix + x] });
+                }
+            }
+            else if (midM > 0)
+            {
+                for (int y = 0; y < midM; y++)
+                {
+                    ops.Add(new RawDiffOp { Kind = RawDiffKind.Added, NewBlock = newList[prefix + y] });
+                }
+            }
+
+            for (int k = 0; k < suffix; k++)
+            {
+                ops.Add(new RawDiffOp
+                {
+                    Kind = RawDiffKind.Unchanged,
+                    OldBlock = oldList[n - suffix + k],
+                    NewBlock = newList[m - suffix + k]
+                });
+            }
+
+            return ops;
+        }
+
+        private static void EmitHunkDiffBlocks(
+            List<ComparableBlock> removed,
+            List<ComparableBlock> added,
+            List<DiffBlockItemDto> output)
+        {
+            if (removed.Count == 0)
+            {
+                foreach (var a in added) output.Add(BuildAddedBlockDto(a));
+                return;
+            }
+
+            if (added.Count == 0)
+            {
+                foreach (var r in removed) output.Add(BuildRemovedBlockDto(r));
+                return;
+            }
+
+            int removedParaCount = removed.Count(b => b.BlockType == "paragraph");
+            int addedParaCount = added.Count(b => b.BlockType == "paragraph");
+            int removedTblCount = removed.Count(b => b.BlockType == "table");
+            int addedTblCount = added.Count(b => b.BlockType == "table");
+
+            var candidates = new List<(int RIdx, int AIdx, double Score)>();
+            for (int r = 0; r < removed.Count; r++)
+            {
+                for (int a = 0; a < added.Count; a++)
+                {
+                    if (!string.Equals(removed[r].BlockType, added[a].BlockType, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    double score;
+                    double threshold;
+                    if (removed[r].BlockType == "table")
+                    {
+                        score = ComputeTableSimilarity(removed[r].Cells, added[a].Cells);
+                        if (!string.IsNullOrWhiteSpace(removed[r].TableName) &&
+                            string.Equals(removed[r].TableName, added[a].TableName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            score += 0.35;
+                        }
+                        threshold = (removedTblCount == 1 && addedTblCount == 1) ? -1.0 : 0.15;
+                    }
+                    else
+                    {
+                        score = ComputeTextSimilarity(removed[r].Text, added[a].Text);
+                        threshold = (removedParaCount == 1 && addedParaCount == 1) ? -1.0 : 0.25;
+                    }
+
+                    if (score >= threshold)
+                    {
+                        candidates.Add((r, a, score));
+                    }
+                }
+            }
+
+            var matchedAddedByRemoved = new Dictionary<int, int>();
+            var matchedAddedSet = new HashSet<int>();
+            foreach (var cand in candidates.OrderByDescending(c => c.Score).ThenBy(c => Math.Abs(c.RIdx - c.AIdx)))
+            {
+                if (matchedAddedByRemoved.ContainsKey(cand.RIdx) || matchedAddedSet.Contains(cand.AIdx))
+                {
+                    continue;
+                }
+                matchedAddedByRemoved[cand.RIdx] = cand.AIdx;
+                matchedAddedSet.Add(cand.AIdx);
+            }
+
+            // Emit in order: walk removed & added, interleaving unmatched added items cleanly
+            int nextAddEmit = 0;
+            for (int r = 0; r < removed.Count; r++)
+            {
+                if (matchedAddedByRemoved.TryGetValue(r, out int aIdx))
+                {
+                    while (nextAddEmit < aIdx)
+                    {
+                        if (!matchedAddedSet.Contains(nextAddEmit))
+                        {
+                            output.Add(BuildAddedBlockDto(added[nextAddEmit]));
+                        }
+                        nextAddEmit++;
+                    }
+                    output.Add(BuildModifiedBlockDto(removed[r], added[aIdx]));
+                    if (nextAddEmit == aIdx) nextAddEmit++;
+                }
+                else
+                {
+                    output.Add(BuildRemovedBlockDto(removed[r]));
+                }
+            }
+
+            while (nextAddEmit < added.Count)
+            {
+                if (!matchedAddedSet.Contains(nextAddEmit))
+                {
+                    output.Add(BuildAddedBlockDto(added[nextAddEmit]));
+                }
+                nextAddEmit++;
+            }
+        }
+
+        private static DiffBlockItemDto BuildUnchangedBlockDto(ComparableBlock oldBlock, ComparableBlock newBlock)
+        {
+            if (oldBlock.BlockType == "table")
+            {
+                var cells = newBlock.Cells ?? new List<List<string>>();
+                return new DiffBlockItemDto
+                {
+                    BlockType = "table",
+                    Status = "unchanged",
+                    OldIndex = oldBlock.Index,
+                    NewIndex = newBlock.Index,
+                    TableName = newBlock.TableName ?? oldBlock.TableName,
+                    OldCells = oldBlock.Cells,
+                    NewCells = newBlock.Cells,
+                    TableRows = BuildStaticTableRows(cells, "unchanged")
+                };
+            }
+
+            return new DiffBlockItemDto
+            {
+                BlockType = "paragraph",
+                Status = "unchanged",
+                OldIndex = oldBlock.Index,
+                NewIndex = newBlock.Index,
+                Style = newBlock.Style ?? oldBlock.Style,
+                OldText = oldBlock.Text,
+                NewText = newBlock.Text
+            };
+        }
+
+        private static DiffBlockItemDto BuildAddedBlockDto(ComparableBlock newBlock)
+        {
+            if (newBlock.BlockType == "table")
+            {
+                var cells = newBlock.Cells ?? new List<List<string>>();
+                return new DiffBlockItemDto
+                {
+                    BlockType = "table",
+                    Status = "added",
+                    NewIndex = newBlock.Index,
+                    TableName = newBlock.TableName,
+                    NewCells = cells,
+                    TableRows = BuildStaticTableRows(cells, "added")
+                };
+            }
+
+            return new DiffBlockItemDto
+            {
+                BlockType = "paragraph",
+                Status = "added",
+                NewIndex = newBlock.Index,
+                Style = newBlock.Style,
+                NewText = newBlock.Text
+            };
+        }
+
+        private static DiffBlockItemDto BuildRemovedBlockDto(ComparableBlock oldBlock)
+        {
+            if (oldBlock.BlockType == "table")
+            {
+                var cells = oldBlock.Cells ?? new List<List<string>>();
+                return new DiffBlockItemDto
+                {
+                    BlockType = "table",
+                    Status = "removed",
+                    OldIndex = oldBlock.Index,
+                    TableName = oldBlock.TableName,
+                    OldCells = cells,
+                    TableRows = BuildStaticTableRows(cells, "removed")
+                };
+            }
+
+            return new DiffBlockItemDto
+            {
+                BlockType = "paragraph",
+                Status = "removed",
+                OldIndex = oldBlock.Index,
+                Style = oldBlock.Style,
+                OldText = oldBlock.Text
+            };
+        }
+
+        private static DiffBlockItemDto BuildModifiedBlockDto(ComparableBlock oldBlock, ComparableBlock newBlock)
+        {
+            if (oldBlock.BlockType == "table")
+            {
+                var oldCells = oldBlock.Cells ?? new List<List<string>>();
+                var newCells = newBlock.Cells ?? new List<List<string>>();
+                return new DiffBlockItemDto
+                {
+                    BlockType = "table",
+                    Status = "modified",
+                    OldIndex = oldBlock.Index,
+                    NewIndex = newBlock.Index,
+                    TableName = newBlock.TableName ?? oldBlock.TableName,
+                    OldCells = oldCells,
+                    NewCells = newCells,
+                    TableRows = ComputeTableRowDiff(oldCells, newCells)
+                };
+            }
+
+            return new DiffBlockItemDto
+            {
+                BlockType = "paragraph",
+                Status = "modified",
+                OldIndex = oldBlock.Index,
+                NewIndex = newBlock.Index,
+                Style = newBlock.Style ?? oldBlock.Style,
+                OldText = oldBlock.Text,
+                NewText = newBlock.Text
+            };
+        }
+
+        private static List<DiffTableRowDto> BuildStaticTableRows(List<List<string>> rows, string status)
+        {
+            var result = new List<DiffTableRowDto>(rows.Count);
+            for (int r = 0; r < rows.Count; r++)
+            {
+                var rowDto = new DiffTableRowDto { RowIndex = r, Status = status };
+                var cells = rows[r];
+                for (int c = 0; c < cells.Count; c++)
+                {
+                    rowDto.Cells.Add(new DiffTableCellDto
+                    {
+                        ColIndex = c,
+                        Status = status,
+                        OldText = status == "added" ? null : cells[c],
+                        NewText = status == "removed" ? null : cells[c]
+                    });
+                }
+                result.Add(rowDto);
+            }
+            return result;
+        }
+
+        private static List<DiffTableRowDto> ComputeTableRowDiff(List<List<string>> oldRows, List<List<string>> newRows)
+        {
+            int n = oldRows.Count;
+            int m = newRows.Count;
+
+            var dp = new int[n + 1, m + 1];
+            for (int r = n - 1; r >= 0; r--)
+            {
+                for (int c = m - 1; c >= 0; c--)
+                {
+                    dp[r, c] = RowCellsEqual(oldRows[r], newRows[c])
+                        ? dp[r + 1, c + 1] + 1
+                        : Math.Max(dp[r + 1, c], dp[r, c + 1]);
+                }
+            }
+
+            var rawRowOps = new List<(RawDiffKind Kind, List<string>? OldRow, List<string>? NewRow)>();
+            int x = 0, y = 0;
+            while (x < n && y < m)
+            {
+                if (RowCellsEqual(oldRows[x], newRows[y]))
+                {
+                    rawRowOps.Add((RawDiffKind.Unchanged, oldRows[x], newRows[y]));
+                    x++;
+                    y++;
+                }
+                else if (dp[x + 1, y] >= dp[x, y + 1])
+                {
+                    rawRowOps.Add((RawDiffKind.Removed, oldRows[x], null));
+                    x++;
+                }
+                else
+                {
+                    rawRowOps.Add((RawDiffKind.Added, null, newRows[y]));
+                    y++;
+                }
+            }
+            while (x < n) rawRowOps.Add((RawDiffKind.Removed, oldRows[x++], null));
+            while (y < m) rawRowOps.Add((RawDiffKind.Added, null, newRows[y++]));
+
+            var result = new List<DiffTableRowDto>();
+            int rowIdx = 0;
+            int idx = 0;
+
+            while (idx < rawRowOps.Count)
+            {
+                if (rawRowOps[idx].Kind == RawDiffKind.Unchanged)
+                {
+                    var row = rawRowOps[idx].NewRow!;
+                    var dto = new DiffTableRowDto { RowIndex = rowIdx++, Status = "unchanged" };
+                    for (int c = 0; c < row.Count; c++)
+                    {
+                        dto.Cells.Add(new DiffTableCellDto { ColIndex = c, Status = "unchanged", OldText = row[c], NewText = row[c] });
+                    }
+                    result.Add(dto);
+                    idx++;
+                    continue;
+                }
+
+                var remRows = new List<List<string>>();
+                var addRows = new List<List<string>>();
+                while (idx < rawRowOps.Count && rawRowOps[idx].Kind != RawDiffKind.Unchanged)
+                {
+                    if (rawRowOps[idx].Kind == RawDiffKind.Removed) remRows.Add(rawRowOps[idx].OldRow!);
+                    else addRows.Add(rawRowOps[idx].NewRow!);
+                    idx++;
+                }
+
+                int pairCount = Math.Min(remRows.Count, addRows.Count);
+                for (int k = 0; k < pairCount; k++)
+                {
+                    var oRow = remRows[k];
+                    var nRow = addRows[k];
+                    int maxCols = Math.Max(oRow.Count, nRow.Count);
+                    var dto = new DiffTableRowDto { RowIndex = rowIdx++, Status = "modified" };
+                    for (int c = 0; c < maxCols; c++)
+                    {
+                        bool hasOld = c < oRow.Count;
+                        bool hasNew = c < nRow.Count;
+                        if (hasOld && hasNew)
+                        {
+                            bool same = string.Equals(oRow[c], nRow[c], StringComparison.Ordinal);
+                            dto.Cells.Add(new DiffTableCellDto
+                            {
+                                ColIndex = c,
+                                Status = same ? "unchanged" : "modified",
+                                OldText = oRow[c],
+                                NewText = nRow[c]
+                            });
+                        }
+                        else if (hasOld)
+                        {
+                            dto.Cells.Add(new DiffTableCellDto { ColIndex = c, Status = "removed", OldText = oRow[c] });
+                        }
+                        else
+                        {
+                            dto.Cells.Add(new DiffTableCellDto { ColIndex = c, Status = "added", NewText = nRow[c] });
+                        }
+                    }
+                    result.Add(dto);
+                }
+
+                for (int k = pairCount; k < remRows.Count; k++)
+                {
+                    var oRow = remRows[k];
+                    var dto = new DiffTableRowDto { RowIndex = rowIdx++, Status = "removed" };
+                    for (int c = 0; c < oRow.Count; c++)
+                    {
+                        dto.Cells.Add(new DiffTableCellDto { ColIndex = c, Status = "removed", OldText = oRow[c] });
+                    }
+                    result.Add(dto);
+                }
+
+                for (int k = pairCount; k < addRows.Count; k++)
+                {
+                    var nRow = addRows[k];
+                    var dto = new DiffTableRowDto { RowIndex = rowIdx++, Status = "added" };
+                    for (int c = 0; c < nRow.Count; c++)
+                    {
+                        dto.Cells.Add(new DiffTableCellDto { ColIndex = c, Status = "added", NewText = nRow[c] });
+                    }
+                    result.Add(dto);
+                }
+            }
+
+            return result;
+        }
+
+        private static double ComputeTableSimilarity(List<List<string>>? a, List<List<string>>? b)
+        {
+            if (a == null || b == null || (a.Count == 0 && b.Count == 0)) return 1.0;
+            if (a.Count == 0 || b.Count == 0) return 0.0;
+
+            var textA = string.Join(" ", a.SelectMany(r => r));
+            var textB = string.Join(" ", b.SelectMany(r => r));
+            return ComputeTextSimilarity(textA, textB);
+        }
+
+        private static double ComputeTextSimilarity(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) && string.IsNullOrEmpty(b)) return 1.0;
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return 0.0;
+
+            var tokensA = a.Split(new[] { ' ', '\t', '\r', '\n', ',', '.', ';', ':', '!', '?', '(', ')', '"', '«', '»' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(t => t.ToLowerInvariant())
+                .ToHashSet();
+            var tokensB = b.Split(new[] { ' ', '\t', '\r', '\n', ',', '.', ';', ':', '!', '?', '(', ')', '"', '«', '»' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(t => t.ToLowerInvariant())
+                .ToHashSet();
+
+            double tokenScore = 0.0;
+            if (tokensA.Count > 0 && tokensB.Count > 0)
+            {
+                int inter = tokensA.Count(t => tokensB.Contains(t));
+                int union = tokensA.Count + tokensB.Count - inter;
+                tokenScore = union > 0 ? (double)inter / union : 0.0;
+            }
+
+            // Character bigram Dice similarity handles single-word edits/inflections well
+            var normA = a.Trim().ToLowerInvariant();
+            var normB = b.Trim().ToLowerInvariant();
+            if (normA.Length < 2 || normB.Length < 2)
+            {
+                return Math.Max(tokenScore, normA == normB ? 1.0 : 0.0);
+            }
+
+            var biA = new HashSet<string>();
+            for (int i = 0; i < normA.Length - 1; i++) biA.Add(normA.Substring(i, 2));
+            var biB = new HashSet<string>();
+            for (int i = 0; i < normB.Length - 1; i++) biB.Add(normB.Substring(i, 2));
+
+            int biInter = biA.Count(bg => biB.Contains(bg));
+            double diceScore = (2.0 * biInter) / (biA.Count + biB.Count);
+
+            return Math.Max(tokenScore, diceScore);
         }
     }
 }
