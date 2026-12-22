@@ -87,6 +87,7 @@ namespace WordClient.Core.Services
             public string? BasedOnId { get; set; }
             public string Type { get; set; } = "paragraph";
             public bool IsDefault { get; set; }
+            public bool IsCustom { get; set; }
             public int? OutlineLevel { get; set; }
             public string? FontName { get; set; }
             public double? FontSize { get; set; }
@@ -106,13 +107,17 @@ namespace WordClient.Core.Services
             public bool? KeepWithNext { get; set; }
             public bool? KeepLinesTogether { get; set; }
             public string? NumId { get; set; }
-            public int NumLevel { get; set; }
+            public int? NumLevel { get; set; }
         }
 
         private sealed class NumberingLevelInfo
         {
+            public string? ListKey { get; set; }
             public string? NumberFormat { get; set; }
             public string? LevelText { get; set; }
+            public double? FirstLineIndentPt { get; set; }
+            public double? LeftIndentPt { get; set; }
+            public double? RightIndentPt { get; set; }
         }
 
         public static DocumentDto ExtractDocumentFromFile(string filePath, string? overrideId = null, string? overrideTitle = null)
@@ -185,7 +190,15 @@ namespace WordClient.Core.Services
                     else if (binaryData != null && !string.IsNullOrWhiteSpace(binaryData.Value))
                     {
                         var cleanedBase64 = Regex.Replace(binaryData.Value, @"\s+", string.Empty, RegexOptions.None, RegexTimeout);
-                        var bytes = Convert.FromBase64String(cleanedBase64);
+                        byte[] bytes;
+                        try
+                        {
+                            bytes = Convert.FromBase64String(cleanedBase64);
+                        }
+                        catch (FormatException) when (partName.StartsWith("word/media/", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
                         totalDecodedBytes += bytes.Length;
                         if (totalDecodedBytes > MaxUncompressedBytes)
                         {
@@ -445,7 +458,7 @@ namespace WordClient.Core.Services
                 }
             }
 
-            // Build style definitions for all referenced styles (plus key GOST styles if defined)
+            // Include custom template styles and the base styles needed to re-create them.
             var exportedStyles = BuildExportedStyles(stylesById, usedStyleIds, numberingMap);
 
             // Extract metadata from docProps/core.xml
@@ -582,7 +595,7 @@ namespace WordClient.Core.Services
                 usedStyleIds.Add(styleId!);
             }
 
-            var resolvedStyle = ResolveEffectiveStyle(styleId, stylesById);
+            var resolvedStyle = ResolveEffectiveStyle(styleId, stylesById, numberingMap);
             string styleName = !string.IsNullOrWhiteSpace(resolvedStyle?.Name) ? resolvedStyle!.Name : "Normal";
 
             var runs = ExtractRuns(pElem, rels, archive, budget);
@@ -599,12 +612,19 @@ namespace WordClient.Core.Services
                 };
             }
 
+            // A directly assigned list can carry its own indents in numbering.xml.
+            var pNumPr = pPr?.Element(W + "numPr");
+            string? numId = (string?)pNumPr?.Element(W + "numId")?.Attribute(W + "val") ?? resolvedStyle?.NumId;
+            int ilvl = ParseInt((string?)pNumPr?.Element(W + "ilvl")?.Attribute(W + "val")) ?? resolvedStyle?.NumLevel ?? 0;
+            var level = GetNumberingLevel(numId, ilvl, numberingMap);
+            var directLevel = pNumPr != null ? level : null;
+
             // Direct paragraph formatting overrides
             string? alignment = MapAlignment((string?)pPr?.Element(W + "jc")?.Attribute(W + "val")) ?? resolvedStyle?.Alignment;
             var ind = pPr?.Element(W + "ind");
-            double? firstLinePt = ParseTwipsToPt((string?)ind?.Attribute(W + "firstLine")) ?? resolvedStyle?.FirstLineIndentPt;
-            double? leftIndentPt = ParseTwipsToPt((string?)ind?.Attribute(W + "left")) ?? resolvedStyle?.LeftIndentPt;
-            double? rightIndentPt = ParseTwipsToPt((string?)ind?.Attribute(W + "right")) ?? resolvedStyle?.RightIndentPt;
+            double? firstLinePt = ParseFirstLineIndent(ind) ?? directLevel?.FirstLineIndentPt ?? resolvedStyle?.FirstLineIndentPt;
+            double? leftIndentPt = ParseTwipsToPt((string?)ind?.Attribute(W + "left")) ?? directLevel?.LeftIndentPt ?? resolvedStyle?.LeftIndentPt;
+            double? rightIndentPt = ParseTwipsToPt((string?)ind?.Attribute(W + "right")) ?? directLevel?.RightIndentPt ?? resolvedStyle?.RightIndentPt;
 
             var spacing = pPr?.Element(W + "spacing");
             double? spaceBeforePt = ParseTwipsToPt((string?)spacing?.Attribute(W + "before")) ?? resolvedStyle?.SpaceBeforePt;
@@ -619,16 +639,6 @@ namespace WordClient.Core.Services
                 : resolvedStyle?.KeepWithNext;
 
             int? outlineLevel = ParseOutlineLevel(pPr?.Element(W + "outlineLvl")) ?? resolvedStyle?.OutlineLevel;
-
-            // Numbering (direct or inherited from style)
-            ParagraphListDto? listNumbering = null;
-            var pNumPr = pPr?.Element(W + "numPr");
-            string? numId = (string?)pNumPr?.Element(W + "numId")?.Attribute(W + "val") ?? resolvedStyle?.NumId;
-            int ilvl = ParseInt((string?)pNumPr?.Element(W + "ilvl")?.Attribute(W + "val")) ?? resolvedStyle?.NumLevel ?? 0;
-            if (!string.IsNullOrWhiteSpace(numId) && numId != "0")
-            {
-                listNumbering = ResolveListNumbering(numId!, ilvl, numberingMap);
-            }
 
             bool hasImage = runs.Any(r => r.Image != null);
             bool hasField = runs.Any(r => !string.IsNullOrWhiteSpace(r.FieldCode));
@@ -654,10 +664,10 @@ namespace WordClient.Core.Services
                 SpaceBeforePt = spaceBeforePt,
                 SpaceAfterPt = spaceAfterPt,
                 LineSpacingMultiple = lineSpacingMult,
-                PageBreakBefore = pageBreakBefore == true ? true : null,
-                KeepWithNext = keepWithNext == true ? true : null,
+                PageBreakBefore = pageBreakBefore,
+                KeepWithNext = keepWithNext,
                 IsEmpty = isEmpty ? true : null,
-                ListNumbering = listNumbering,
+                ListNumbering = ResolveListNumbering(numId, ilvl, level),
                 ContentControl = sdtInfo,
                 Runs = hasRichRuns ? runs : null
             };
@@ -908,6 +918,9 @@ namespace WordClient.Core.Services
                 ".bmp" => "image/bmp",
                 ".svg" => "image/svg+xml",
                 ".webp" => "image/webp",
+                ".emf" => "image/x-emf",
+                ".wmf" => "image/x-wmf",
+                ".tif" or ".tiff" => "image/tiff",
                 _ => "image/jpeg"
             };
         }
@@ -984,12 +997,13 @@ namespace WordClient.Core.Services
                     Alignment = rowAlign
                 };
                 var plainRow = new List<string>();
+                var nextVMerge = new Dictionary<int, TableCellDto>();
 
                 int gridCol = 0;
                 foreach (var (tc, sdtInfo) in EnumerateRowCells(tr))
                 {
                     var tcPr = tc.Element(W + "tcPr");
-                    int colSpan = ParseInt((string?)tcPr?.Element(W + "gridSpan")?.Attribute(W + "val")) ?? 1;
+                    int colSpan = Math.Max(1, ParseInt((string?)tcPr?.Element(W + "gridSpan")?.Attribute(W + "val")) ?? 1);
                     double? cellWidthPt = null;
                     var tcW = tcPr?.Element(W + "tcW");
                     if (tcW != null && string.Equals((string?)tcW.Attribute(W + "type"), "dxa", StringComparison.OrdinalIgnoreCase))
@@ -998,12 +1012,14 @@ namespace WordClient.Core.Services
                     }
 
                     var vMergeElem = tcPr?.Element(W + "vMerge");
-                    bool isVMergeContinue = vMergeElem != null && string.IsNullOrEmpty((string?)vMergeElem.Attribute(W + "val"));
-                    bool isVMergeRestart = vMergeElem != null && string.Equals((string?)vMergeElem.Attribute(W + "val"), "restart", StringComparison.OrdinalIgnoreCase);
+                    var mergeType = (string?)vMergeElem?.Attribute(W + "val");
+                    bool isVMergeContinue = vMergeElem != null && (string.IsNullOrEmpty(mergeType)
+                        || string.Equals(mergeType, "continue", StringComparison.OrdinalIgnoreCase));
 
-                    if (isVMergeContinue && activeVMerge.TryGetValue(gridCol, out var originCell))
+                    if (isVMergeContinue && activeVMerge.TryGetValue(gridCol, out var originCell) && originCell.ColSpan == colSpan)
                     {
                         originCell.RowSpan++;
+                        nextVMerge[gridCol] = originCell;
                         plainRow.Add(string.Empty);
                         gridCol += colSpan;
                         continue;
@@ -1056,13 +1072,9 @@ namespace WordClient.Core.Services
                         Paragraphs = cellParagraphs
                     };
 
-                    if (isVMergeRestart)
+                    if (string.Equals(mergeType, "restart", StringComparison.OrdinalIgnoreCase))
                     {
-                        activeVMerge[gridCol] = cellDto;
-                    }
-                    else
-                    {
-                        activeVMerge.Remove(gridCol);
+                        nextVMerge[gridCol] = cellDto;
                     }
 
                     rowDto.Cells.Add(cellDto);
@@ -1070,6 +1082,7 @@ namespace WordClient.Core.Services
                     gridCol += colSpan;
                 }
 
+                activeVMerge = nextVMerge;
                 structuredRows.Add(rowDto);
                 plainRows.Add(plainRow);
             }
@@ -1304,6 +1317,7 @@ namespace WordClient.Core.Services
                     BasedOnId = basedOn,
                     Type = type,
                     IsDefault = isDefault,
+                    IsCustom = (string?)st.Attribute(W + "customStyle") is "1" or "true" or "on",
                     OutlineLevel = ParseOutlineLevel(pPr?.Element(W + "outlineLvl")),
                     FontName = runInfo.FontName,
                     FontSize = runInfo.FontSize,
@@ -1313,7 +1327,7 @@ namespace WordClient.Core.Services
                     AllCaps = runInfo.AllCaps,
                     ColorHex = runInfo.ColorHex,
                     Alignment = MapAlignment((string?)pPr?.Element(W + "jc")?.Attribute(W + "val")),
-                    FirstLineIndentPt = ParseTwipsToPt((string?)ind?.Attribute(W + "firstLine")),
+                    FirstLineIndentPt = ParseFirstLineIndent(ind),
                     LeftIndentPt = ParseTwipsToPt((string?)ind?.Attribute(W + "left")),
                     RightIndentPt = ParseTwipsToPt((string?)ind?.Attribute(W + "right")),
                     SpaceBeforePt = ParseTwipsToPt((string?)spacing?.Attribute(W + "before")),
@@ -1323,7 +1337,7 @@ namespace WordClient.Core.Services
                     KeepWithNext = pPr?.Element(W + "keepNext") != null ? ParseOnOff(pPr.Element(W + "keepNext")) : null,
                     KeepLinesTogether = pPr?.Element(W + "keepLines") != null ? ParseOnOff(pPr.Element(W + "keepLines")) : null,
                     NumId = (string?)numPr?.Element(W + "numId")?.Attribute(W + "val"),
-                    NumLevel = ParseInt((string?)numPr?.Element(W + "ilvl")?.Attribute(W + "val")) ?? 0
+                    NumLevel = ParseInt((string?)numPr?.Element(W + "ilvl")?.Attribute(W + "val"))
                 };
 
                 map[styleId!] = info;
@@ -1332,7 +1346,8 @@ namespace WordClient.Core.Services
             return (map, defaultFont, defaultFontSize);
         }
 
-        private static RawStyleInfo? ResolveEffectiveStyle(string? styleId, Dictionary<string, RawStyleInfo> stylesById)
+        private static RawStyleInfo? ResolveEffectiveStyle(string? styleId, Dictionary<string, RawStyleInfo> stylesById,
+            Dictionary<string, Dictionary<int, NumberingLevelInfo>> numberingMap)
         {
             RawStyleInfo? current = null;
             if (!string.IsNullOrWhiteSpace(styleId) && stylesById.TryGetValue(styleId!, out var direct))
@@ -1379,6 +1394,16 @@ namespace WordClient.Core.Services
                 if (s.AllCaps.HasValue) merged.AllCaps = s.AllCaps;
                 if (!string.IsNullOrWhiteSpace(s.ColorHex)) merged.ColorHex = s.ColorHex;
                 if (!string.IsNullOrWhiteSpace(s.Alignment)) merged.Alignment = s.Alignment;
+                if (!string.IsNullOrWhiteSpace(s.NumId) || s.NumLevel.HasValue)
+                {
+                    if (!string.IsNullOrWhiteSpace(s.NumId)) merged.NumId = s.NumId;
+                    if (s.NumLevel.HasValue) merged.NumLevel = s.NumLevel;
+                    // The list level overrides the base style, then the current style takes precedence.
+                    var level = GetNumberingLevel(merged.NumId, merged.NumLevel ?? 0, numberingMap);
+                    merged.FirstLineIndentPt = level?.FirstLineIndentPt ?? merged.FirstLineIndentPt;
+                    merged.LeftIndentPt = level?.LeftIndentPt ?? merged.LeftIndentPt;
+                    merged.RightIndentPt = level?.RightIndentPt ?? merged.RightIndentPt;
+                }
                 if (s.FirstLineIndentPt.HasValue) merged.FirstLineIndentPt = s.FirstLineIndentPt;
                 if (s.LeftIndentPt.HasValue) merged.LeftIndentPt = s.LeftIndentPt;
                 if (s.RightIndentPt.HasValue) merged.RightIndentPt = s.RightIndentPt;
@@ -1388,11 +1413,6 @@ namespace WordClient.Core.Services
                 if (s.PageBreakBefore.HasValue) merged.PageBreakBefore = s.PageBreakBefore;
                 if (s.KeepWithNext.HasValue) merged.KeepWithNext = s.KeepWithNext;
                 if (s.KeepLinesTogether.HasValue) merged.KeepLinesTogether = s.KeepLinesTogether;
-                if (!string.IsNullOrWhiteSpace(s.NumId))
-                {
-                    merged.NumId = s.NumId;
-                    merged.NumLevel = s.NumLevel;
-                }
             }
 
             return merged;
@@ -1410,21 +1430,25 @@ namespace WordClient.Core.Services
             var defaultNormal = stylesById.Values.FirstOrDefault(s => s.Type == "paragraph" && s.IsDefault);
             var idsToExport = new List<string>();
             if (defaultNormal != null) idsToExport.Add(defaultNormal.StyleId);
-            idsToExport.AddRange(usedStyleIds);
+            idsToExport.AddRange(stylesById.Values
+                .Where(s => s.Type == "paragraph" && (s.IsCustom || usedStyleIds.Contains(s.StyleId)))
+                .Select(s => s.StyleId));
 
-            foreach (var id in idsToExport)
+            for (int i = 0; i < idsToExport.Count; i++)
             {
+                var id = idsToExport[i];
                 if (!stylesById.TryGetValue(id, out var raw) || raw.Type != "paragraph") continue;
-                var effective = ResolveEffectiveStyle(id, stylesById);
-                if (effective == null || !addedNames.Add(effective.Name)) continue;
+                if (!addedNames.Add(raw.Name)) continue;
+                if (!string.IsNullOrWhiteSpace(raw.BasedOnId)) idsToExport.Add(raw.BasedOnId!);
+                var effective = ResolveEffectiveStyle(id, stylesById, numberingMap);
+                if (effective == null) continue;
 
                 string? basedOnName = !string.IsNullOrWhiteSpace(raw.BasedOnId) && stylesById.TryGetValue(raw.BasedOnId!, out var parent)
                     ? parent.Name
-                    : null;
+                    : raw.BasedOnId;
 
-                ParagraphListDto? listInfo = !string.IsNullOrWhiteSpace(effective.NumId) && effective.NumId != "0"
-                    ? ResolveListNumbering(effective.NumId!, effective.NumLevel, numberingMap)
-                    : null;
+                int ilvl = effective.NumLevel ?? 0;
+                var listInfo = ResolveListNumbering(effective.NumId, ilvl, GetNumberingLevel(effective.NumId, ilvl, numberingMap));
 
                 result.Add(new StyleDefinitionDto
                 {
@@ -1462,10 +1486,14 @@ namespace WordClient.Core.Services
             if (numberingXml?.Root == null) return result;
 
             var abstractMap = new Dictionary<string, Dictionary<int, NumberingLevelInfo>>(StringComparer.OrdinalIgnoreCase);
+            // Several list instances can share one abstract definition and must still count independently.
+            var instanceCounts = numberingXml.Root.Elements(W + "num")
+                .ToLookup(n => (string?)n.Element(W + "abstractNumId")?.Attribute(W + "val"));
             foreach (var abs in numberingXml.Root.Elements(W + "abstractNum"))
             {
                 var absId = (string?)abs.Attribute(W + "abstractNumId");
                 if (string.IsNullOrWhiteSpace(absId)) continue;
+                var listKey = instanceCounts[absId].Count() == 1 ? (string?)abs.Element(W + "name")?.Attribute(W + "val") : null;
 
                 var levels = new Dictionary<int, NumberingLevelInfo>();
                 foreach (var lvl in abs.Elements(W + "lvl"))
@@ -1473,11 +1501,7 @@ namespace WordClient.Core.Services
                     var ilvl = ParseInt((string?)lvl.Attribute(W + "ilvl"));
                     if (!ilvl.HasValue) continue;
 
-                    levels[ilvl.Value] = new NumberingLevelInfo
-                    {
-                        NumberFormat = (string?)lvl.Element(W + "numFmt")?.Attribute(W + "val"),
-                        LevelText = (string?)lvl.Element(W + "lvlText")?.Attribute(W + "val")
-                    };
+                    levels[ilvl.Value] = ParseNumberingLevel(lvl, listKey);
                 }
                 abstractMap[absId!] = levels;
             }
@@ -1489,6 +1513,20 @@ namespace WordClient.Core.Services
                 if (!string.IsNullOrWhiteSpace(numId) && !string.IsNullOrWhiteSpace(absId)
                     && abstractMap.TryGetValue(absId!, out var levels))
                 {
+                    // A concrete list can replace a level completely (e.g. "3.%1" in the GOST glossary).
+                    // Never overwrite the shared abstract definition for sibling lists.
+                    var overrides = num.Elements(W + "lvlOverride").Elements(W + "lvl").ToList();
+                    if (overrides.Count > 0)
+                    {
+                        levels = new Dictionary<int, NumberingLevelInfo>(levels);
+                        foreach (var lvl in overrides)
+                        {
+                            int? index = ParseInt((string?)lvl.Parent?.Attribute(W + "ilvl"));
+                            if (!index.HasValue) continue;
+                            levels.TryGetValue(index.Value, out var original);
+                            levels[index.Value] = ParseNumberingLevel(lvl, original?.ListKey, original);
+                        }
+                    }
                     result[numId!] = levels;
                 }
             }
@@ -1496,20 +1534,31 @@ namespace WordClient.Core.Services
             return result;
         }
 
-        private static ParagraphListDto ResolveListNumbering(
-            string numId,
-            int level,
-            Dictionary<string, Dictionary<int, NumberingLevelInfo>> numberingMap)
+        private static NumberingLevelInfo ParseNumberingLevel(XElement lvl, string? listKey, NumberingLevelInfo? original = null)
         {
-            NumberingLevelInfo? lvlInfo = null;
-            if (numberingMap.TryGetValue(numId, out var levels))
+            var ind = lvl.Element(W + "pPr")?.Element(W + "ind");
+            return new NumberingLevelInfo
             {
-                levels.TryGetValue(level, out lvlInfo);
-            }
+                ListKey = listKey,
+                NumberFormat = (string?)lvl.Element(W + "numFmt")?.Attribute(W + "val") ?? original?.NumberFormat,
+                LevelText = (string?)lvl.Element(W + "lvlText")?.Attribute(W + "val") ?? original?.LevelText,
+                FirstLineIndentPt = ParseFirstLineIndent(ind) ?? original?.FirstLineIndentPt,
+                LeftIndentPt = ParseTwipsToPt((string?)ind?.Attribute(W + "left")) ?? original?.LeftIndentPt,
+                RightIndentPt = ParseTwipsToPt((string?)ind?.Attribute(W + "right")) ?? original?.RightIndentPt
+            };
+        }
 
+        private static NumberingLevelInfo? GetNumberingLevel(string? numId, int level,
+            Dictionary<string, Dictionary<int, NumberingLevelInfo>> numberingMap) =>
+            numId != null && numId != "0" && numberingMap.TryGetValue(numId, out var levels)
+                && levels.TryGetValue(level, out var info) ? info : null;
+
+        private static ParagraphListDto? ResolveListNumbering(string? numId, int level, NumberingLevelInfo? lvlInfo)
+        {
+            if (string.IsNullOrWhiteSpace(numId) || numId == "0") return null;
             return new ParagraphListDto
             {
-                ListKey = $"num-{numId}",
+                ListKey = lvlInfo?.ListKey ?? $"num-{numId}",
                 Level = level,
                 NumberFormat = lvlInfo?.NumberFormat ?? "decimal",
                 LevelText = lvlInfo?.LevelText
@@ -1552,15 +1601,16 @@ namespace WordClient.Core.Services
                 if (doc.RootElement.TryGetProperty("DefaultPreferences", out var prefEl)
                     && prefEl.ValueKind == JsonValueKind.Object)
                 {
-                    if (prefEl.TryGetProperty("PictureNumberingMode", out var pm) && pm.TryGetInt32(out var pmVal))
+                    if (prefEl.TryGetProperty("PictureNumberingMode", out var pm) && pm.ValueKind == JsonValueKind.Number && pm.TryGetInt32(out var pmVal))
                         config.PictureNumberingMode = pmVal;
-                    if (prefEl.TryGetProperty("TableNumberingMode", out var tm) && tm.TryGetInt32(out var tmVal))
+                    if (prefEl.TryGetProperty("TableNumberingMode", out var tm) && tm.ValueKind == JsonValueKind.Number && tm.TryGetInt32(out var tmVal))
                         config.TableNumberingMode = tmVal;
-                    if (prefEl.TryGetProperty("FormulaNumberingMode", out var fm) && fm.TryGetInt32(out var fmVal))
+                    if (prefEl.TryGetProperty("FormulaNumberingMode", out var fm) && fm.ValueKind == JsonValueKind.Number && fm.TryGetInt32(out var fmVal))
                         config.FormulaNumberingMode = fmVal;
                 }
 
-                return config.Partitions.Count > 0 || config.PictureNumberingMode.HasValue ? config : null;
+                return config.Partitions.Count > 0 || config.PictureNumberingMode.HasValue
+                    || config.TableNumberingMode.HasValue || config.FormulaNumberingMode.HasValue ? config : null;
             }
             catch (InvalidDataException)
             {
@@ -1579,6 +1629,8 @@ namespace WordClient.Core.Services
 
             foreach (var rel in relsXml.Root.Elements(RelNs + "Relationship"))
             {
+                if (string.Equals((string?)rel.Attribute("TargetMode"), "External", StringComparison.OrdinalIgnoreCase))
+                    continue;
                 var id = (string?)rel.Attribute("Id");
                 var target = (string?)rel.Attribute("Target");
                 if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(target))
@@ -1618,11 +1670,7 @@ namespace WordClient.Core.Services
                 run.ColorHex = colorVal;
             }
 
-            var spacingVal = ParseTwipsToPt((string?)rPr.Element(W + "spacing")?.Attribute(W + "val"));
-            if (spacingVal.HasValue && Math.Abs(spacingVal.Value) > 0.01)
-            {
-                run.LetterSpacingPt = spacingVal;
-            }
+            run.LetterSpacingPt = ParseTwipsToPt((string?)rPr.Element(W + "spacing")?.Attribute(W + "val"));
 
             return run;
         }
@@ -1864,6 +1912,11 @@ namespace WordClient.Core.Services
                 var beg = (string?)dPr?.Element(M + "begChr")?.Attribute(M + "val") ?? "(";
                 var end = (string?)dPr?.Element(M + "endChr")?.Attribute(M + "val") ?? ")";
                 var sep = (string?)dPr?.Element(M + "sepChr")?.Attribute(M + "val") ?? ",";
+                // pmatrix already includes its surrounding parentheses in LaTeX.
+                var argument = elem.Element(M + "e");
+                if (beg == "(" && end == ")" && argument?.Element(M + "m") != null
+                    && !argument.Elements().Skip(1).Any() && !elem.Elements(M + "e").Skip(1).Any())
+                    return ConvertOmmlToLatex(argument);
                 var parts = elem.Elements(M + "e").Select(e => ConvertOmmlToLatex(e).Trim()).ToList();
                 var joined = string.Join(sep + " ", parts);
                 var leftToken = MapLatexDelimiter(beg);
@@ -1949,7 +2002,8 @@ namespace WordClient.Core.Services
         {
             if (string.IsNullOrEmpty(basePart)) return "{}";
             if (basePart.StartsWith("\\", StringComparison.Ordinal) || basePart.Length == 1) return basePart;
-            return FormatLatexFuncName(basePart);
+            var formatted = FormatLatexFuncName(basePart).TrimEnd();
+            return formatted.StartsWith("\\", StringComparison.Ordinal) ? formatted : $"{{{basePart}}}";
         }
 
         private static string MapLatexDelimiter(string ch) => ch switch
@@ -2042,11 +2096,25 @@ namespace WordClient.Core.Services
 
         private static string NormalizeWordTargetPath(string target)
         {
-            var normalized = target.Replace('\\', '/').TrimStart('/');
-            if (normalized.StartsWith("word/", StringComparison.OrdinalIgnoreCase))
-                return normalized;
-            return "word/" + normalized;
+            // Some producers use ../media even for relationships based in word/.
+            // Resolve dot segments inside that subtree without ever leaving it.
+            var parts = new List<string> { "word" };
+            foreach (var segment in target.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (segment == "." || (parts.Count == 1 && segment.Equals("word", StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                if (segment == "..")
+                {
+                    if (parts.Count > 1) parts.RemoveAt(parts.Count - 1);
+                    continue;
+                }
+                parts.Add(segment);
+            }
+            return string.Join("/", parts);
         }
+
+        private static double? ParseFirstLineIndent(XElement? ind) =>
+            -ParseTwipsToPt((string?)ind?.Attribute(W + "hanging")) ?? ParseTwipsToPt((string?)ind?.Attribute(W + "firstLine"));
 
         private static double? ParseTwipsToPt(string? val)
         {

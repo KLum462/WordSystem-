@@ -404,7 +404,7 @@ namespace WordClient.Core.Services
                    ?? new DocumentCheckResult();
         }
 
-        public async Task<List<TemplateDto>> GetTemplatesAsync()
+        public async Task<List<TemplateSummaryDto>> GetTemplatesAsync()
         {
             ClientLogger.LogInfo("Fetching templates from server...");
 
@@ -419,7 +419,7 @@ namespace WordClient.Core.Services
             }
 
             var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-            return JsonSerializer.Deserialize<List<TemplateDto>>(content, JsonOptions) ?? new List<TemplateDto>();
+            return JsonSerializer.Deserialize<List<TemplateSummaryDto>>(content, JsonOptions) ?? new List<TemplateSummaryDto>();
         }
 
         public async Task<TemplateDto?> GetTemplateAsync(string id)

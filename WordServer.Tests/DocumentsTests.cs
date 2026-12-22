@@ -1035,5 +1035,174 @@ namespace WordServer.Tests
             missingDocReq.Headers.Add("X-API-Key", ValidApiKey);
             Assert.Equal(HttpStatusCode.NotFound, (await _client.SendAsync(missingDocReq)).StatusCode);
         }
+
+        [Fact]
+        public async Task DocumentsSearch_PaginationAndVersionsProjection_ExcludeJsonKeysAndContentPayloads()
+        {
+            // 1. Search by JSON property key ("paragraphs" / "fontSize") must NOT match documents
+            var jsonKeyReq = new HttpRequestMessage(HttpMethod.Get, "/api/documents?search=paragraphs");
+            jsonKeyReq.Headers.Add("X-API-Key", ValidApiKey);
+            var jsonKeyResp = await _client.SendAsync(jsonKeyReq);
+            Assert.Equal(HttpStatusCode.OK, jsonKeyResp.StatusCode);
+            var keyMatches = JsonSerializer.Deserialize<List<DocumentSummaryDto>>(await jsonKeyResp.Content.ReadAsStringAsync(), JsonOptions);
+            Assert.NotNull(keyMatches);
+            Assert.Empty(keyMatches!);
+
+            // 2. Paginated GET /api/documents returns X-Total-Count header and exact page size
+            var pageReq = new HttpRequestMessage(HttpMethod.Get, "/api/documents?page=1&pageSize=1");
+            pageReq.Headers.Add("X-API-Key", ValidApiKey);
+            var pageResp = await _client.SendAsync(pageReq);
+            Assert.Equal(HttpStatusCode.OK, pageResp.StatusCode);
+            Assert.True(pageResp.Headers.TryGetValues("X-Total-Count", out var docTotalVals));
+            Assert.True(int.Parse(docTotalVals!.First()) >= 1);
+            var pageDocs = JsonSerializer.Deserialize<List<DocumentSummaryDto>>(await pageResp.Content.ReadAsStringAsync(), JsonOptions);
+            Assert.NotNull(pageDocs);
+            Assert.Single(pageDocs!);
+
+            // 3. Paginated GET /api/management/history returns X-Total-Count header
+            var histReq = new HttpRequestMessage(HttpMethod.Get, "/api/management/history?page=1&pageSize=1");
+            histReq.Headers.Add("X-API-Key", ValidApiKey);
+            var histResp = await _client.SendAsync(histReq);
+            Assert.Equal(HttpStatusCode.OK, histResp.StatusCode);
+            Assert.True(histResp.Headers.TryGetValues("X-Total-Count", out var histTotalVals));
+            Assert.True(int.Parse(histTotalVals!.First()) >= 1);
+
+            // 4. GET /api/management/versions/{docId} returns lightweight summary without ContentJson/SettingsJson
+            var verReq = new HttpRequestMessage(HttpMethod.Get, "/api/management/versions/doc-001");
+            verReq.Headers.Add("X-API-Key", ValidApiKey);
+            var verResp = await _client.SendAsync(verReq);
+            Assert.Equal(HttpStatusCode.OK, verResp.StatusCode);
+            var rawVersionsJson = await verResp.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("\"contentJson\"", rawVersionsJson, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("\"settingsJson\"", rawVersionsJson, StringComparison.OrdinalIgnoreCase);
+            var versions = JsonSerializer.Deserialize<List<DocumentVersionSummaryDto>>(rawVersionsJson, JsonOptions);
+            Assert.NotNull(versions);
+            Assert.NotEmpty(versions!);
+        }
+
+        [Fact]
+        public async Task RestoreVersion_RestoresFullSnapshotIncludingSettingsJson()
+        {
+            var docId = $"doc-snap-{Guid.NewGuid():N}".Substring(0, 20);
+            var v1Doc = new DocumentDto
+            {
+                Id = docId,
+                Title = "Снимок v1",
+                Metadata = new DocumentMetadataDto { Description = "Описание v1" },
+                Content = new DocumentContentDto
+                {
+                    Paragraphs = new List<ParagraphDto> { new ParagraphDto { Style = "Normal", Text = "Текст v1" } }
+                },
+                Settings = new DocumentSettingsDto { Font = "Times New Roman", FontSize = 14 }
+            };
+
+            var createReq = new HttpRequestMessage(HttpMethod.Post, "/api/documents");
+            createReq.Headers.Add("X-API-Key", ValidApiKey);
+            createReq.Content = new StringContent(JsonSerializer.Serialize(v1Doc, JsonOptions), Encoding.UTF8, "application/json");
+            Assert.Equal(HttpStatusCode.Created, (await _client.SendAsync(createReq)).StatusCode);
+
+            // Update to v2 with different font, size, description, and text
+            var v2Doc = new DocumentDto
+            {
+                Id = docId,
+                Title = "Снимок v2",
+                Metadata = new DocumentMetadataDto { Description = "Описание v2" },
+                Content = new DocumentContentDto
+                {
+                    Paragraphs = new List<ParagraphDto> { new ParagraphDto { Style = "Normal", Text = "Текст v2" } }
+                },
+                Settings = new DocumentSettingsDto { Font = "Courier New", FontSize = 9 }
+            };
+
+            var putReq = new HttpRequestMessage(HttpMethod.Put, $"/api/documents/{docId}");
+            putReq.Headers.Add("X-API-Key", ValidApiKey);
+            putReq.Content = new StringContent(JsonSerializer.Serialize(v2Doc, JsonOptions), Encoding.UTF8, "application/json");
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(putReq)).StatusCode);
+
+            // Restore v1 -> creates v3 with v1 text AND v1 settings (Times New Roman 14pt)
+            var restoreReq = new HttpRequestMessage(HttpMethod.Post, $"/api/documents/{docId}/versions/1/restore");
+            restoreReq.Headers.Add("X-API-Key", ValidApiKey);
+            var restoreResp = await _client.SendAsync(restoreReq);
+            Assert.Equal(HttpStatusCode.OK, restoreResp.StatusCode);
+
+            var restored = JsonSerializer.Deserialize<DocumentDto>(await restoreResp.Content.ReadAsStringAsync(), JsonOptions);
+            Assert.NotNull(restored);
+            Assert.Equal(3, restored!.Metadata.Version);
+            Assert.Equal("Текст v1", restored.Content.Paragraphs[0].Text);
+            Assert.Equal("Times New Roman", restored.Settings.Font);
+            Assert.Equal(14, restored.Settings.FontSize);
+            Assert.Equal("Описание v1", restored.Metadata.Description);
+
+            // Verify compact JSON storage in DB
+            using (var scope = _factory.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var entity = await db.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.Id == docId);
+                Assert.NotNull(entity);
+                Assert.DoesNotContain("\n  \"", entity!.ContentJson);
+            }
+
+            // Cleanup
+            var delReq = new HttpRequestMessage(HttpMethod.Delete, $"/api/documents/{docId}");
+            delReq.Headers.Add("X-API-Key", ValidApiKey);
+            Assert.Equal(HttpStatusCode.NoContent, (await _client.SendAsync(delReq)).StatusCode);
+        }
+
+        [Fact]
+        public async Task DocumentEntity_ConcurrencyStampAndUniqueVersionIndex_EnforceIntegrity()
+        {
+            using var conn = new SqliteConnection("DataSource=:memory:");
+            conn.Open();
+            var dbOpts = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(conn).Options;
+
+            await using (var setupDb = new AppDbContext(dbOpts))
+            {
+                await setupDb.Database.EnsureCreatedAsync();
+                setupDb.Documents.Add(new WordServer.Api.Data.Entities.DocumentEntity
+                {
+                    Id = "doc-conc-1",
+                    Title = "Original",
+                    SearchText = "doc-conc-1 original",
+                    ConcurrencyStamp = Guid.NewGuid()
+                });
+                setupDb.DocumentVersions.Add(new WordServer.Api.Data.Entities.DocumentVersionEntity
+                {
+                    DocumentId = "doc-conc-1",
+                    VersionNumber = 1,
+                    Title = "Original",
+                    ContentJson = "{}"
+                });
+                await setupDb.SaveChangesAsync();
+            }
+
+            // 1. Optimistic concurrency check: two contexts load same row, first updates, second throws DbUpdateConcurrencyException
+            await using (var ctx1 = new AppDbContext(dbOpts))
+            await using (var ctx2 = new AppDbContext(dbOpts))
+            {
+                var e1 = await ctx1.Documents.FirstAsync(d => d.Id == "doc-conc-1");
+                var e2 = await ctx2.Documents.FirstAsync(d => d.Id == "doc-conc-1");
+
+                e1.Title = "Updated By First";
+                e1.ConcurrencyStamp = Guid.NewGuid();
+                await ctx1.SaveChangesAsync();
+
+                e2.Title = "Stale Update By Second";
+                e2.ConcurrencyStamp = Guid.NewGuid();
+                await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => ctx2.SaveChangesAsync());
+            }
+
+            // 2. Unique index on (DocumentId, VersionNumber) prevents duplicate version numbers
+            await using (var dupCtx = new AppDbContext(dbOpts))
+            {
+                dupCtx.DocumentVersions.Add(new WordServer.Api.Data.Entities.DocumentVersionEntity
+                {
+                    DocumentId = "doc-conc-1",
+                    VersionNumber = 1,
+                    Title = "Duplicate v1",
+                    ContentJson = "{}"
+                });
+                await Assert.ThrowsAsync<DbUpdateException>(() => dupCtx.SaveChangesAsync());
+            }
+        }
     }
 }

@@ -86,6 +86,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 
 // Register domain & application services
 builder.Services.AddSingleton<TextProcessingService>();
+builder.Services.AddSingleton<DocumentAutoFixService>();
 builder.Services.AddSingleton<JsonFileStorageService>();
 builder.Services.AddSingleton<SessionTokenService>();
 builder.Services.AddScoped<ITemplateService, TemplateService>();
@@ -241,7 +242,11 @@ using (var scope = app.Services.CreateScope())
     }
     catch (Exception ex)
     {
-        logger.LogError(ex, "Database initialization warning: {Message}", ex.Message);
+        logger.LogCritical(ex, "Database initialization failed: {Message}", ex.Message);
+        if (!app.Environment.IsDevelopment())
+        {
+            throw;
+        }
     }
 }
 

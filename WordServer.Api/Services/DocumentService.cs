@@ -24,6 +24,7 @@ namespace WordServer.Api.Services
         private const long DefaultMaxAllowedSizeBytes = 104_857_600; // 100 MB
         private readonly AppDbContext _db;
         private readonly TextProcessingService _textService;
+        private readonly DocumentAutoFixService _autoFixService;
         private readonly JsonFileStorageService _jsonStorage;
         private readonly IWebHostEnvironment _environment;
         private readonly IConfiguration _configuration;
@@ -33,7 +34,7 @@ namespace WordServer.Api.Services
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             PropertyNameCaseInsensitive = true,
-            WriteIndented = true,
+            WriteIndented = false,
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         };
 
@@ -43,10 +44,12 @@ namespace WordServer.Api.Services
             JsonFileStorageService jsonStorage,
             IWebHostEnvironment environment,
             IConfiguration configuration,
-            ILogger<DocumentService> logger)
+            ILogger<DocumentService> logger,
+            DocumentAutoFixService? autoFixService = null)
         {
             _db = db;
             _textService = textService;
+            _autoFixService = autoFixService ?? new DocumentAutoFixService(textService);
             _jsonStorage = jsonStorage;
             _environment = environment;
             _configuration = configuration;
@@ -66,29 +69,51 @@ namespace WordServer.Api.Services
             return fullPath;
         }
 
-        public async Task<List<DocumentSummaryDto>> GetAllAsync(string? search = null)
+        public async Task<PagedResult<DocumentSummaryDto>> GetAllAsync(string? search = null, int? page = null, int? pageSize = null)
         {
-            var docs = await _db.Documents
-                .AsNoTracking()
-                .OrderByDescending(d => d.UpdatedAt ?? d.CreatedAt)
-                .ToListAsync();
+            var query = _db.Documents.AsNoTracking().AsQueryable();
 
             var term = search?.Trim();
-            var summaries = new List<DocumentSummaryDto>();
-
-            foreach (var d in docs)
+            if (!string.IsNullOrWhiteSpace(term))
             {
-                var meta = JsonSerializer.Deserialize<DocumentMetadataDto>(d.MetadataJson, JsonOptions);
-                if (!string.IsNullOrWhiteSpace(term))
-                {
-                    var content = JsonSerializer.Deserialize<DocumentContentDto>(d.ContentJson, JsonOptions);
-                    var searchableJson = JsonSerializer.Serialize(new { d.Id, d.Title, meta, content }, JsonOptions);
-                    if (searchableJson.IndexOf(term, StringComparison.OrdinalIgnoreCase) < 0)
-                    {
-                        continue;
-                    }
-                }
+                var normalizedTerm = term.ToLowerInvariant();
+                query = query.Where(d => d.SearchText.Contains(normalizedTerm));
+            }
 
+            var totalCount = await query.CountAsync();
+
+            var ordered = query
+                .OrderByDescending(d => d.UpdatedAt ?? d.CreatedAt)
+                .ThenBy(d => d.Id);
+
+            IQueryable<DocumentEntity> pagedQuery = ordered;
+            int? appliedPage = null;
+            int? appliedPageSize = null;
+            if (page.HasValue || pageSize.HasValue)
+            {
+                appliedPage = Math.Max(1, page ?? 1);
+                appliedPageSize = Math.Clamp(pageSize ?? 50, 1, 200);
+                pagedQuery = ordered
+                    .Skip((appliedPage.Value - 1) * appliedPageSize.Value)
+                    .Take(appliedPageSize.Value);
+            }
+
+            // SQL projection: do not load ContentJson, SettingsJson, or SearchText into memory
+            var rows = await pagedQuery
+                .Select(d => new
+                {
+                    d.Id,
+                    d.Title,
+                    d.MetadataJson,
+                    d.CreatedAt,
+                    d.UpdatedAt
+                })
+                .ToListAsync();
+
+            var summaries = new List<DocumentSummaryDto>(rows.Count);
+            foreach (var d in rows)
+            {
+                var meta = DeserializeMetadataSafe(d.MetadataJson);
                 summaries.Add(new DocumentSummaryDto
                 {
                     Id = d.Id,
@@ -100,7 +125,13 @@ namespace WordServer.Api.Services
                 });
             }
 
-            return summaries;
+            return new PagedResult<DocumentSummaryDto>
+            {
+                Items = summaries,
+                TotalCount = totalCount,
+                Page = appliedPage,
+                PageSize = appliedPageSize
+            };
         }
 
         public async Task<ServiceResult<DocumentDto>> GetByIdAsync(string id)
@@ -182,13 +213,17 @@ namespace WordServer.Api.Services
             }
 
             var contentJson = JsonSerializer.Serialize(doc.Content, JsonOptions);
+            var settingsJson = JsonSerializer.Serialize(doc.Settings, JsonOptions);
+            var metadataJson = JsonSerializer.Serialize(doc.Metadata, JsonOptions);
             var entity = new DocumentEntity
             {
                 Id = doc.Id,
                 Title = doc.Title,
-                MetadataJson = JsonSerializer.Serialize(doc.Metadata, JsonOptions),
+                MetadataJson = metadataJson,
                 ContentJson = contentJson,
-                SettingsJson = JsonSerializer.Serialize(doc.Settings, JsonOptions),
+                SettingsJson = settingsJson,
+                SearchText = SearchTextBuilder.BuildForDocument(doc.Id, doc.Title, doc.Metadata, doc.Content, doc.Settings),
+                ConcurrencyStamp = Guid.NewGuid(),
                 CreatedAt = DateTime.UtcNow
             };
 
@@ -209,12 +244,22 @@ namespace WordServer.Api.Services
                 VersionNumber = doc.Metadata.Version ?? 1,
                 Title = doc.Title,
                 ContentJson = contentJson,
+                SettingsJson = settingsJson,
+                MetadataJson = metadataJson,
                 Author = author,
                 ChangeNotes = doc.Metadata.Description ?? "Initial document creation",
                 CreatedAt = DateTime.UtcNow
             });
 
-            await _db.SaveChangesAsync();
+            try
+            {
+                await _db.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                return ServiceResult<DocumentDto>.Conflict($"Document with ID '{doc.Id}' already exists.");
+            }
+
             await _jsonStorage.SaveDocumentJsonAsync(doc);
 
             return ServiceResult<DocumentDto>.Created(doc);
@@ -242,6 +287,10 @@ namespace WordServer.Api.Services
                 return ServiceResult<DocumentDto>.BadRequest($"Document Description must not exceed {ValidationRules.MaxDescriptionLength} characters.");
             }
 
+            await using var transaction = _db.Database.IsRelational()
+                ? await _db.Database.BeginTransactionAsync()
+                : null;
+
             var entity = await _db.Documents.FirstOrDefaultAsync(d => d.Id == id);
             if (entity == null)
             {
@@ -258,8 +307,7 @@ namespace WordServer.Api.Services
                 .MaxAsync(v => (int?)v.VersionNumber) ?? 1;
             var nextVersion = latestVersion + 1;
 
-            var existingMeta = JsonSerializer.Deserialize<DocumentMetadataDto>(entity.MetadataJson, JsonOptions)
-                               ?? new DocumentMetadataDto();
+            var existingMeta = DeserializeMetadataSafe(entity.MetadataJson) ?? new DocumentMetadataDto();
 
             var author = ResolveAuthor(authUser, doc.Metadata?.Author, existingMeta.Author);
 
@@ -282,6 +330,11 @@ namespace WordServer.Api.Services
             {
                 entity.SettingsJson = JsonSerializer.Serialize(doc.Settings, JsonOptions);
             }
+
+            var effectiveContent = doc.Content ?? DeserializeContentSafe(entity.ContentJson);
+            var effectiveSettings = doc.Settings ?? DeserializeSettingsSafe(entity.SettingsJson);
+            entity.SearchText = SearchTextBuilder.BuildForDocument(entity.Id, entity.Title, updatedMeta, effectiveContent, effectiveSettings);
+            entity.ConcurrencyStamp = Guid.NewGuid();
             entity.UpdatedAt = DateTime.UtcNow;
 
             var metadataEntity = await _db.Metadata.FirstOrDefaultAsync(m => m.DocumentId == id);
@@ -298,12 +351,29 @@ namespace WordServer.Api.Services
                 VersionNumber = nextVersion,
                 Title = entity.Title,
                 ContentJson = entity.ContentJson,
+                SettingsJson = entity.SettingsJson,
+                MetadataJson = entity.MetadataJson,
                 Author = updatedMeta.Author,
                 ChangeNotes = doc.Metadata?.Description ?? $"Updated to version {nextVersion}",
                 CreatedAt = DateTime.UtcNow
             });
 
-            await _db.SaveChangesAsync();
+            try
+            {
+                await _db.SaveChangesAsync();
+                if (transaction != null)
+                {
+                    await transaction.CommitAsync();
+                }
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ServiceResult<DocumentDto>.Conflict("Document was modified concurrently by another request. Reload and retry.");
+            }
+            catch (DbUpdateException)
+            {
+                return ServiceResult<DocumentDto>.Conflict("Document version conflict occurred during concurrent update. Please retry.");
+            }
 
             var responseDto = MapToDto(entity, updatedMeta);
             await _jsonStorage.SaveDocumentJsonAsync(responseDto);
@@ -323,7 +393,7 @@ namespace WordServer.Api.Services
                 return ServiceResult<bool>.BadRequest(ValidationRules.SafeIdErrorMessage);
             }
 
-            var entity = await _db.Documents.FirstOrDefaultAsync(d => d.Id == id);
+            var entity = await _db.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.Id == id);
             if (entity == null)
             {
                 return ServiceResult<bool>.NotFound($"Document '{id}' was not found.");
@@ -334,15 +404,39 @@ namespace WordServer.Api.Services
                 return ServiceResult<bool>.Forbidden("Only an Admin or the document author can delete this document.");
             }
 
-            var versions = await _db.DocumentVersions.Where(v => v.DocumentId == id).ToListAsync();
-            var comments = await _db.DocumentComments.Where(c => c.DocumentId == id).ToListAsync();
-            var metas = await _db.Metadata.Where(m => m.DocumentId == id).ToListAsync();
+            if (_db.Database.IsRelational())
+            {
+                await using var transaction = await _db.Database.BeginTransactionAsync();
+                await _db.DocumentComments.Where(c => c.DocumentId == id).ExecuteDeleteAsync();
+                await _db.DocumentVersions.Where(v => v.DocumentId == id).ExecuteDeleteAsync();
+                await _db.Metadata.Where(m => m.DocumentId == id).ExecuteDeleteAsync();
+                var deletedRows = await _db.Documents.Where(d => d.Id == id).ExecuteDeleteAsync();
+                await transaction.CommitAsync();
 
-            _db.DocumentVersions.RemoveRange(versions);
-            _db.DocumentComments.RemoveRange(comments);
-            _db.Metadata.RemoveRange(metas);
-            _db.Documents.Remove(entity);
-            await _db.SaveChangesAsync();
+                if (deletedRows == 0)
+                {
+                    return ServiceResult<bool>.NotFound($"Document '{id}' was not found.");
+                }
+            }
+            else
+            {
+                var tracked = await _db.Documents.FirstOrDefaultAsync(d => d.Id == id);
+                if (tracked == null)
+                {
+                    return ServiceResult<bool>.NotFound($"Document '{id}' was not found.");
+                }
+
+                var versions = await _db.DocumentVersions.Where(v => v.DocumentId == id).ToListAsync();
+                var comments = await _db.DocumentComments.Where(c => c.DocumentId == id).ToListAsync();
+                var metas = await _db.Metadata.Where(m => m.DocumentId == id).ToListAsync();
+
+                _db.DocumentVersions.RemoveRange(versions);
+                _db.DocumentComments.RemoveRange(comments);
+                _db.Metadata.RemoveRange(metas);
+                _db.Documents.Remove(tracked);
+                await _db.SaveChangesAsync();
+            }
+
             _jsonStorage.DeleteDocumentJson(id);
 
             return ServiceResult<bool>.NoContent();
@@ -359,6 +453,10 @@ namespace WordServer.Api.Services
             {
                 return ServiceResult<DocumentDto>.BadRequest(ValidationRules.SafeIdErrorMessage);
             }
+
+            await using var transaction = _db.Database.IsRelational()
+                ? await _db.Database.BeginTransactionAsync()
+                : null;
 
             var entity = await _db.Documents.FirstOrDefaultAsync(d => d.Id == id);
             if (entity == null)
@@ -403,22 +501,35 @@ namespace WordServer.Api.Services
                 .MaxAsync(v => (int?)v.VersionNumber) ?? 1;
             var nextVersion = latestVersion + 1;
 
-            var existingMeta = JsonSerializer.Deserialize<DocumentMetadataDto>(entity.MetadataJson, JsonOptions)
-                               ?? new DocumentMetadataDto();
+            var existingMeta = DeserializeMetadataSafe(entity.MetadataJson) ?? new DocumentMetadataDto();
+            var versionMeta = (!string.IsNullOrWhiteSpace(version.MetadataJson) && version.MetadataJson.Trim() != "{}")
+                ? DeserializeMetadataSafe(version.MetadataJson)
+                : null;
             var author = authUser?.FullName ?? authUser?.Username ?? existingMeta.Author ?? "Unknown";
 
             var updatedMeta = new DocumentMetadataDto
             {
                 Author = author,
                 CreatedAt = string.IsNullOrWhiteSpace(existingMeta.CreatedAt) ? entity.CreatedAt.ToString("O") : existingMeta.CreatedAt,
-                Description = existingMeta.Description,
-                TemplateSource = existingMeta.TemplateSource,
+                Description = versionMeta?.Description ?? existingMeta.Description,
+                TemplateSource = versionMeta?.TemplateSource ?? existingMeta.TemplateSource,
                 Version = nextVersion
             };
 
+            DocumentSettingsDto? restoredSettings = null;
+            if (!string.IsNullOrWhiteSpace(version.SettingsJson) && version.SettingsJson.Trim() != "{}")
+            {
+                restoredSettings = DeserializeSettingsSafe(version.SettingsJson);
+            }
+
+            var effectiveSettings = restoredSettings ?? DeserializeSettingsSafe(entity.SettingsJson);
+
             entity.Title = string.IsNullOrWhiteSpace(version.Title) ? entity.Title : version.Title;
             entity.ContentJson = JsonSerializer.Serialize(restoredContent, JsonOptions);
+            entity.SettingsJson = JsonSerializer.Serialize(effectiveSettings, JsonOptions);
             entity.MetadataJson = JsonSerializer.Serialize(updatedMeta, JsonOptions);
+            entity.SearchText = SearchTextBuilder.BuildForDocument(entity.Id, entity.Title, updatedMeta, restoredContent, effectiveSettings);
+            entity.ConcurrencyStamp = Guid.NewGuid();
             entity.UpdatedAt = DateTime.UtcNow;
 
             var metadataEntity = await _db.Metadata.FirstOrDefaultAsync(m => m.DocumentId == id);
@@ -426,6 +537,7 @@ namespace WordServer.Api.Services
             {
                 metadataEntity.Version = nextVersion;
                 metadataEntity.Author = author;
+                metadataEntity.Description = updatedMeta.Description;
             }
 
             _db.DocumentVersions.Add(new DocumentVersionEntity
@@ -434,12 +546,29 @@ namespace WordServer.Api.Services
                 VersionNumber = nextVersion,
                 Title = entity.Title,
                 ContentJson = entity.ContentJson,
+                SettingsJson = entity.SettingsJson,
+                MetadataJson = entity.MetadataJson,
                 Author = author,
                 ChangeNotes = $"Восстановлено из версии v{versionNumber}",
                 CreatedAt = DateTime.UtcNow
             });
 
-            await _db.SaveChangesAsync();
+            try
+            {
+                await _db.SaveChangesAsync();
+                if (transaction != null)
+                {
+                    await transaction.CommitAsync();
+                }
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ServiceResult<DocumentDto>.Conflict("Document was modified concurrently while restoring version. Please retry.");
+            }
+            catch (DbUpdateException)
+            {
+                return ServiceResult<DocumentDto>.Conflict("Document version conflict occurred while restoring version. Please retry.");
+            }
 
             var responseDto = new DocumentDto
             {
@@ -447,7 +576,7 @@ namespace WordServer.Api.Services
                 Title = entity.Title,
                 Metadata = updatedMeta,
                 Content = restoredContent,
-                Settings = JsonSerializer.Deserialize<DocumentSettingsDto>(entity.SettingsJson, JsonOptions) ?? new DocumentSettingsDto()
+                Settings = effectiveSettings
             };
 
             await _jsonStorage.SaveDocumentJsonAsync(responseDto);
@@ -583,6 +712,40 @@ namespace WordServer.Api.Services
             });
         }
 
+        public static DocumentVersionDiffDto ComputeDocumentDiff(
+            DocumentDto beforeDoc,
+            DocumentDto afterDoc,
+            int fromVersion = 0,
+            int toVersion = 0)
+        {
+            var fromContent = beforeDoc?.Content ?? new DocumentContentDto();
+            var toContent = afterDoc?.Content ?? new DocumentContentDto();
+
+            var oldBlocks = ExtractComparableBlocks(fromContent);
+            var newBlocks = ExtractComparableBlocks(toContent);
+            var diffBlocks = ComputeBlockDiff(oldBlocks, newBlocks);
+
+            var fromTitle = beforeDoc?.Title ?? string.Empty;
+            var toTitle = afterDoc?.Title ?? string.Empty;
+
+            return new DocumentVersionDiffDto
+            {
+                DocumentId = afterDoc?.Id ?? beforeDoc?.Id ?? string.Empty,
+                FromVersion = fromVersion,
+                ToVersion = toVersion,
+                FromTitle = fromTitle,
+                ToTitle = toTitle,
+                TitleChanged = !string.Equals(fromTitle, toTitle, StringComparison.Ordinal),
+                FromAuthor = beforeDoc?.Metadata?.Author,
+                ToAuthor = afterDoc?.Metadata?.Author,
+                AddedCount = diffBlocks.Count(b => b.Status == "added"),
+                RemovedCount = diffBlocks.Count(b => b.Status == "removed"),
+                ModifiedCount = diffBlocks.Count(b => b.Status == "modified"),
+                UnchangedCount = diffBlocks.Count(b => b.Status == "unchanged"),
+                Blocks = diffBlocks
+            };
+        }
+
         public async Task<ServiceResult<DocumentCheckResult>> CheckAsync(DocumentCheckRequest? request, string? clientIp)
         {
             if (request == null)
@@ -590,13 +753,48 @@ namespace WordServer.Api.Services
                 return ServiceResult<DocumentCheckResult>.BadRequest("Request body cannot be null.");
             }
 
-            var result = _textService.InspectDocument(request);
+            var effectiveRequest = new DocumentCheckRequest
+            {
+                DocumentId = request.DocumentId,
+                Text = request.Text ?? string.Empty,
+                Paragraphs = request.Paragraphs,
+                TableCount = request.TableCount,
+                PageCount = request.PageCount,
+                MaxPageCount = request.MaxPageCount,
+                Document = request.Document,
+                RequiredSections = request.RequiredSections
+            };
+
+            if (effectiveRequest.Document == null
+                && !string.IsNullOrWhiteSpace(effectiveRequest.DocumentId)
+                && ValidationRules.IsValidSafeId(effectiveRequest.DocumentId.Trim()))
+            {
+                var docId = effectiveRequest.DocumentId.Trim();
+                var entity = await _db.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.Id == docId);
+                if (entity != null)
+                {
+                    var dbDoc = MapToDto(entity);
+                    bool callerPassedExplicitText = !string.IsNullOrEmpty(effectiveRequest.Text) || effectiveRequest.Paragraphs != null;
+                    if (!callerPassedExplicitText)
+                    {
+                        effectiveRequest.Document = dbDoc;
+                    }
+                    else if (dbDoc.Settings?.StructureConfig?.Partitions != null &&
+                             dbDoc.Settings.StructureConfig.Partitions.Any(p => p != null && p.IsRequired && !string.IsNullOrWhiteSpace(p.Name)))
+                    {
+                        var mergedRequired = TextProcessingService.CollectRequiredSections(dbDoc, effectiveRequest.RequiredSections);
+                        effectiveRequest.RequiredSections = mergedRequired;
+                    }
+                }
+            }
+
+            var result = _textService.InspectDocument(effectiveRequest);
 
             _db.ProcessingHistory.Add(new ProcessingHistoryEntity
             {
-                DocumentId = string.IsNullOrWhiteSpace(request.DocumentId) ? "active-doc" : request.DocumentId.Trim(),
+                DocumentId = string.IsNullOrWhiteSpace(effectiveRequest.DocumentId) ? "active-doc" : effectiveRequest.DocumentId.Trim(),
                 Operation = "check",
-                InputLength = request.Text?.Length ?? 0,
+                InputLength = result.CharacterCount,
                 ResultLength = result.Summary.Length,
                 ClientIp = clientIp,
                 Timestamp = DateTime.UtcNow
@@ -604,6 +802,185 @@ namespace WordServer.Api.Services
             await _db.SaveChangesAsync();
 
             return ServiceResult<DocumentCheckResult>.Ok(result);
+        }
+
+        public async Task<ServiceResult<DocumentAutoFixResult>> AutoFixAsync(
+            string id,
+            DocumentAutoFixRequest? request,
+            UserEntity? authUser,
+            string? clientIp)
+        {
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                return ServiceResult<DocumentAutoFixResult>.BadRequest("Document ID cannot be empty.");
+            }
+
+            if (!ValidationRules.IsValidSafeId(id))
+            {
+                return ServiceResult<DocumentAutoFixResult>.BadRequest(ValidationRules.SafeIdErrorMessage);
+            }
+
+            var req = request ?? new DocumentAutoFixRequest();
+
+            if (!req.Apply)
+            {
+                var roEntity = await _db.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.Id == id);
+                if (roEntity == null)
+                {
+                    return ServiceResult<DocumentAutoFixResult>.NotFound($"Document '{id}' was not found.");
+                }
+
+                var previewResult = _autoFixService.AutoFix(MapToDto(roEntity), req);
+                previewResult.DocumentId = roEntity.Id;
+                previewResult.Applied = false;
+                previewResult.NewVersion = null;
+                return ServiceResult<DocumentAutoFixResult>.Ok(previewResult);
+            }
+
+            await using var transaction = _db.Database.IsRelational()
+                ? await _db.Database.BeginTransactionAsync()
+                : null;
+
+            var entity = await _db.Documents.FirstOrDefaultAsync(d => d.Id == id);
+            if (entity == null)
+            {
+                return ServiceResult<DocumentAutoFixResult>.NotFound($"Document '{id}' was not found.");
+            }
+
+            if (!CanModifyDocument(entity, authUser))
+            {
+                return ServiceResult<DocumentAutoFixResult>.Forbidden("Only an Admin or the document author can apply auto-fix to this document.");
+            }
+
+            var sourceDoc = MapToDto(entity);
+            var fixResult = _autoFixService.AutoFix(sourceDoc, req);
+            fixResult.DocumentId = entity.Id;
+
+            if (fixResult.AppliedFixes.Count == 0)
+            {
+                fixResult.Applied = false;
+                fixResult.NewVersion = null;
+                return ServiceResult<DocumentAutoFixResult>.Ok(fixResult);
+            }
+
+            var latestVersion = await _db.DocumentVersions
+                .Where(v => v.DocumentId == id)
+                .MaxAsync(v => (int?)v.VersionNumber) ?? 1;
+            var nextVersion = latestVersion + 1;
+
+            var existingMeta = DeserializeMetadataSafe(entity.MetadataJson) ?? new DocumentMetadataDto();
+            var author = ResolveAuthor(authUser, null, existingMeta.Author);
+            var updatedMeta = new DocumentMetadataDto
+            {
+                Author = string.IsNullOrWhiteSpace(author) ? "Unknown" : author,
+                CreatedAt = string.IsNullOrWhiteSpace(existingMeta.CreatedAt) ? entity.CreatedAt.ToString("O") : existingMeta.CreatedAt,
+                Description = existingMeta.Description,
+                TemplateSource = existingMeta.TemplateSource,
+                Version = nextVersion
+            };
+
+            var fixedDoc = fixResult.FixedDocument;
+            fixedDoc.Id = entity.Id;
+            fixedDoc.Title = entity.Title;
+            fixedDoc.Metadata = updatedMeta;
+
+            var contentJson = JsonSerializer.Serialize(fixedDoc.Content, JsonOptions);
+            var settingsJson = JsonSerializer.Serialize(fixedDoc.Settings, JsonOptions);
+            var metadataJson = JsonSerializer.Serialize(updatedMeta, JsonOptions);
+
+            entity.ContentJson = contentJson;
+            entity.SettingsJson = settingsJson;
+            entity.MetadataJson = metadataJson;
+            entity.SearchText = SearchTextBuilder.BuildForDocument(entity.Id, entity.Title, updatedMeta, fixedDoc.Content, fixedDoc.Settings);
+            entity.ConcurrencyStamp = Guid.NewGuid();
+            entity.UpdatedAt = DateTime.UtcNow;
+
+            var metadataEntity = await _db.Metadata.FirstOrDefaultAsync(m => m.DocumentId == id);
+            if (metadataEntity != null)
+            {
+                metadataEntity.Version = nextVersion;
+                metadataEntity.Author = updatedMeta.Author;
+            }
+
+            var changeNotes = $"Автоисправление: {string.Join("; ", fixResult.AppliedFixes)}";
+            if (changeNotes.Length > 1000)
+            {
+                changeNotes = changeNotes.Substring(0, 997) + "...";
+            }
+
+            _db.DocumentVersions.Add(new DocumentVersionEntity
+            {
+                DocumentId = id,
+                VersionNumber = nextVersion,
+                Title = entity.Title,
+                ContentJson = contentJson,
+                SettingsJson = settingsJson,
+                MetadataJson = metadataJson,
+                Author = updatedMeta.Author,
+                ChangeNotes = changeNotes,
+                CreatedAt = DateTime.UtcNow
+            });
+
+            _db.ProcessingHistory.Add(new ProcessingHistoryEntity
+            {
+                DocumentId = id,
+                Operation = "auto_fix",
+                InputLength = fixResult.BeforeCheck.CharacterCount,
+                ResultLength = fixResult.AfterCheck.CharacterCount,
+                ClientIp = clientIp,
+                Timestamp = DateTime.UtcNow
+            });
+
+            try
+            {
+                await _db.SaveChangesAsync();
+                if (transaction != null)
+                {
+                    await transaction.CommitAsync();
+                }
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ServiceResult<DocumentAutoFixResult>.Conflict("Document was modified concurrently during auto-fix. Reload and retry.");
+            }
+            catch (DbUpdateException)
+            {
+                return ServiceResult<DocumentAutoFixResult>.Conflict("Document version conflict occurred during auto-fix. Please retry.");
+            }
+
+            await _jsonStorage.SaveDocumentJsonAsync(fixedDoc);
+
+            fixResult.Applied = true;
+            fixResult.NewVersion = nextVersion;
+            fixResult.Diff.FromVersion = latestVersion;
+            fixResult.Diff.ToVersion = nextVersion;
+
+            return ServiceResult<DocumentAutoFixResult>.Ok(fixResult);
+        }
+
+        public ServiceResult<DocumentAutoFixResult> AutoFixPreview(DocumentAutoFixRequest? request)
+        {
+            if (request?.Document == null)
+            {
+                return ServiceResult<DocumentAutoFixResult>.BadRequest("Document payload is required for auto-fix preview.");
+            }
+
+            var previewReq = new DocumentAutoFixRequest
+            {
+                Apply = false,
+                FixWhitespaceAndEmptyParagraphs = request.FixWhitespaceAndEmptyParagraphs,
+                FixIntroductionFormatting = request.FixIntroductionFormatting,
+                AddMissingRequiredSections = request.AddMissingRequiredSections,
+                AnonymizePii = request.AnonymizePii,
+                PageCount = request.PageCount,
+                MaxPageCount = request.MaxPageCount,
+                Document = request.Document
+            };
+
+            var result = _autoFixService.AutoFix(request.Document, previewReq);
+            result.Applied = false;
+            result.NewVersion = null;
+            return ServiceResult<DocumentAutoFixResult>.Ok(result);
         }
 
         public async Task<ServiceResult<DocumentUploadResponse>> UploadDocxAsync(
@@ -699,7 +1076,26 @@ namespace WordServer.Api.Services
                 Source = "DocumentService.UploadDocxAsync"
             });
 
-            await _db.SaveChangesAsync();
+            try
+            {
+                await _db.SaveChangesAsync();
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(fullFilePath))
+                    {
+                        File.Delete(fullFilePath);
+                    }
+                }
+                catch
+                {
+                    // Best-effort cleanup of orphan file on DB save failure
+                }
+
+                throw;
+            }
 
             _logger.LogInformation("Stored uploaded .docx file '{FileName}' ({SizeBytes} bytes) in App_Data/uploads as '{StoredFileName}'.",
                 safeOriginalName, actualLength, storedFileName);
@@ -887,6 +1283,40 @@ namespace WordServer.Api.Services
             catch
             {
                 return new DocumentContentDto();
+            }
+        }
+
+        private static DocumentSettingsDto DeserializeSettingsSafe(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return new DocumentSettingsDto();
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize<DocumentSettingsDto>(json, JsonOptions) ?? new DocumentSettingsDto();
+            }
+            catch
+            {
+                return new DocumentSettingsDto();
+            }
+        }
+
+        private static DocumentMetadataDto? DeserializeMetadataSafe(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return null;
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize<DocumentMetadataDto>(json, JsonOptions);
+            }
+            catch
+            {
+                return null;
             }
         }
 

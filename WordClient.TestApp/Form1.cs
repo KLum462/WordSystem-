@@ -575,12 +575,19 @@ namespace WordClient.TestApp
                 var selected = PromptSelectTemplateDialog(templates);
                 if (selected == null) return;
 
+                var fullTemplate = await api.GetTemplateAsync(selected.Id);
+                if (fullTemplate == null)
+                {
+                    MessageBox.Show($"Шаблон «{selected.Id}» не найден на сервере.", "Загрузка шаблона", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
                 var word = GetWordService();
-                var tplDoc = word.GenerateDocumentFromTemplate(selected);
+                var tplDoc = word.GenerateDocumentFromTemplate(fullTemplate);
                 WordDocumentService.ReleaseComObject(tplDoc);
 
                 MessageBox.Show(
-                    $"Шаблон «{selected.Name}» (абзацев: {selected.Content.Paragraphs.Count}, таблиц: {selected.Content.Tables.Count}) загружен в Microsoft Word!",
+                    $"Шаблон «{fullTemplate.Name}» (абзацев: {fullTemplate.Content.Paragraphs.Count}, таблиц: {fullTemplate.Content.Tables.Count}) загружен в Microsoft Word!",
                     "Шаблон загружен",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
@@ -784,7 +791,7 @@ namespace WordClient.TestApp
             return (txtName.Text.Trim(), txtDesc.Text.Trim(), categoryId);
         }
 
-        private static TemplateDto? PromptSelectTemplateDialog(List<TemplateDto> templates)
+        private static TemplateSummaryDto? PromptSelectTemplateDialog(List<TemplateSummaryDto> templates)
         {
             using var form = new Form
             {

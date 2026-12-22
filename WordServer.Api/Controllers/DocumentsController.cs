@@ -30,10 +30,14 @@ namespace WordServer.Api.Controllers
         private string? ClientIp => HttpContext.Connection.RemoteIpAddress?.ToString();
 
         [HttpGet]
-        public async Task<IActionResult> GetAllDocuments([FromQuery] string? search = null)
+        public async Task<IActionResult> GetAllDocuments(
+            [FromQuery] string? search = null,
+            [FromQuery] int? page = null,
+            [FromQuery] int? pageSize = null)
         {
-            var summaries = await _documentService.GetAllAsync(search);
-            return Ok(summaries);
+            var paged = await _documentService.GetAllAsync(search, page, pageSize);
+            Response.Headers["X-Total-Count"] = paged.TotalCount.ToString();
+            return Ok(paged.Items);
         }
 
         [HttpGet("{id}")]
@@ -109,6 +113,20 @@ namespace WordServer.Api.Controllers
         public async Task<IActionResult> CheckDocument([FromBody] DocumentCheckRequest? request)
         {
             var result = await _documentService.CheckAsync(request, ClientIp);
+            return ToActionResult(result);
+        }
+
+        [HttpPost("{id}/auto-fix")]
+        public async Task<IActionResult> AutoFixDocument(string id, [FromBody] DocumentAutoFixRequest? request)
+        {
+            var result = await _documentService.AutoFixAsync(id, request, CurrentUser, ClientIp);
+            return ToActionResult(result);
+        }
+
+        [HttpPost("auto-fix-preview")]
+        public IActionResult AutoFixDocumentPreview([FromBody] DocumentAutoFixRequest? request)
+        {
+            var result = _documentService.AutoFixPreview(request);
             return ToActionResult(result);
         }
 

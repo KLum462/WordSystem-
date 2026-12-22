@@ -72,7 +72,7 @@ namespace WordServer.Api.Services
 
             var path = GetTemplateJsonPath(template.Id);
             var json = JsonSerializer.Serialize(template, ReadableJsonOptions);
-            await File.WriteAllTextAsync(path, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            await WriteFileAtomicallyAsync(path, json);
 
             _logger.LogInformation("Saved template JSON '{TemplateId}' to '{Path}'.", template.Id, path);
             return path;
@@ -101,7 +101,7 @@ namespace WordServer.Api.Services
 
             var path = GetDocumentJsonPath(document.Id);
             var json = JsonSerializer.Serialize(document, ReadableJsonOptions);
-            await File.WriteAllTextAsync(path, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            await WriteFileAtomicallyAsync(path, json);
 
             _logger.LogInformation("Saved document JSON '{DocumentId}' to '{Path}'.", document.Id, path);
             return path;
@@ -127,6 +127,38 @@ namespace WordServer.Api.Services
                 : Path.Combine(_environment.ContentRootPath, configuredPath);
             Directory.CreateDirectory(fullPath);
             return fullPath;
+        }
+
+        private static async Task WriteFileAtomicallyAsync(string targetPath, string content)
+        {
+            var directory = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            var tempPath = $"{targetPath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                await File.WriteAllTextAsync(tempPath, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.Move(tempPath, targetPath, overwrite: true);
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                    {
+                        File.Delete(tempPath);
+                    }
+                }
+                catch
+                {
+                    // Ignore best-effort cleanup errors
+                }
+
+                throw;
+            }
         }
 
         public static string SanitizeFileName(string id)

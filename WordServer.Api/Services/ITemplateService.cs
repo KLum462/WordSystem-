@@ -8,7 +8,7 @@ namespace WordServer.Api.Services
 {
     public interface ITemplateService
     {
-        Task<List<TemplateDto>> GetAllAsync(int? categoryId = null, string? search = null);
+        Task<PagedResult<TemplateSummaryDto>> GetAllAsync(int? categoryId = null, string? search = null, int? page = null, int? pageSize = null);
         Task<ServiceResult<TemplateDto>> GetByIdAsync(string id);
         Task<ServiceResult<ExportedFileResult>> ExportDocxAsync(string id);
         Task<ServiceResult<ExportedFileResult>> BatchGenerateZipAsync(string templateId, BatchGenerateRequest? request, UserEntity? authUser = null);

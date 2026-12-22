@@ -43,4 +43,12 @@ namespace WordServer.Api.Services
         public string ContentType { get; init; } = "application/octet-stream";
         public string FileName { get; init; } = string.Empty;
     }
+
+    public sealed class PagedResult<T>
+    {
+        public System.Collections.Generic.List<T> Items { get; init; } = new();
+        public int TotalCount { get; init; }
+        public int? Page { get; init; }
+        public int? PageSize { get; init; }
+    }
 }

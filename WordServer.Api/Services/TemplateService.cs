@@ -25,7 +25,7 @@ namespace WordServer.Api.Services
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             PropertyNameCaseInsensitive = true,
-            WriteIndented = true,
+            WriteIndented = false,
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         };
 
@@ -35,7 +35,11 @@ namespace WordServer.Api.Services
             _jsonStorage = jsonStorage;
         }
 
-        public async Task<List<TemplateDto>> GetAllAsync(int? categoryId = null, string? search = null)
+        public async Task<PagedResult<TemplateSummaryDto>> GetAllAsync(
+            int? categoryId = null,
+            string? search = null,
+            int? page = null,
+            int? pageSize = null)
         {
             var query = _db.Templates.AsNoTracking().AsQueryable();
             if (categoryId.HasValue)
@@ -43,16 +47,68 @@ namespace WordServer.Api.Services
                 query = query.Where(t => t.CategoryId == categoryId.Value);
             }
 
-            var entities = await query.OrderByDescending(t => t.CreatedAt).ToListAsync();
-            var dtos = entities.Select(MapToDto).ToList();
-
-            if (!string.IsNullOrWhiteSpace(search))
+            var term = search?.Trim();
+            if (!string.IsNullOrWhiteSpace(term))
             {
-                var term = search.Trim();
-                dtos = dtos.Where(dto => MatchesSearch(dto, term)).ToList();
+                var normalizedTerm = term.ToLowerInvariant();
+                query = query.Where(t => t.SearchText.Contains(normalizedTerm));
             }
 
-            return dtos;
+            var totalCount = await query.CountAsync();
+
+            var ordered = query
+                .OrderByDescending(t => t.CreatedAt)
+                .ThenBy(t => t.Id);
+
+            IQueryable<TemplateEntity> pagedQuery = ordered;
+            int? appliedPage = null;
+            int? appliedPageSize = null;
+            if (page.HasValue || pageSize.HasValue)
+            {
+                appliedPage = Math.Max(1, page ?? 1);
+                appliedPageSize = Math.Clamp(pageSize ?? 50, 1, 200);
+                pagedQuery = ordered
+                    .Skip((appliedPage.Value - 1) * appliedPageSize.Value)
+                    .Take(appliedPageSize.Value);
+            }
+
+            // SQL projection: do not load DocumentStructureJson (including base64 images), SettingsJson, or SearchText
+            var rows = await pagedQuery
+                .Select(t => new
+                {
+                    t.Id,
+                    t.Name,
+                    t.Description,
+                    t.CategoryId,
+                    t.MetadataJson,
+                    t.CreatedAt,
+                    t.UpdatedAt
+                })
+                .ToListAsync();
+
+            var items = new List<TemplateSummaryDto>(rows.Count);
+            foreach (var row in rows)
+            {
+                var meta = DeserializeSafe<DocumentMetadataDto>(row.MetadataJson);
+                items.Add(new TemplateSummaryDto
+                {
+                    Id = row.Id,
+                    Name = row.Name,
+                    Description = row.Description,
+                    CategoryId = row.CategoryId,
+                    Author = meta?.Author ?? "System",
+                    CreatedAt = row.CreatedAt,
+                    UpdatedAt = row.UpdatedAt
+                });
+            }
+
+            return new PagedResult<TemplateSummaryDto>
+            {
+                Items = items,
+                TotalCount = totalCount,
+                Page = appliedPage,
+                PageSize = appliedPageSize
+            };
         }
 
         public async Task<ServiceResult<TemplateDto>> GetByIdAsync(string id)
@@ -178,14 +234,18 @@ namespace WordServer.Api.Services
                         {
                             var docDto = BuildRegisteredDocumentDto(cloned, entity.Id, entity.Name, rowIndex, values, author, now, usedDocIds);
                             var contentJson = JsonSerializer.Serialize(docDto.Content, JsonOptions);
+                            var settingsJson = JsonSerializer.Serialize(docDto.Settings, JsonOptions);
+                            var metadataJson = JsonSerializer.Serialize(docDto.Metadata, JsonOptions);
 
                             _db.Documents.Add(new DocumentEntity
                             {
                                 Id = docDto.Id,
                                 Title = docDto.Title,
-                                MetadataJson = JsonSerializer.Serialize(docDto.Metadata, JsonOptions),
+                                MetadataJson = metadataJson,
                                 ContentJson = contentJson,
-                                SettingsJson = JsonSerializer.Serialize(docDto.Settings, JsonOptions),
+                                SettingsJson = settingsJson,
+                                SearchText = SearchTextBuilder.BuildForDocument(docDto.Id, docDto.Title, docDto.Metadata, docDto.Content, docDto.Settings),
+                                ConcurrencyStamp = Guid.NewGuid(),
                                 CreatedAt = now
                             });
 
@@ -204,6 +264,8 @@ namespace WordServer.Api.Services
                                 VersionNumber = 1,
                                 Title = docDto.Title,
                                 ContentJson = contentJson,
+                                SettingsJson = settingsJson,
+                                MetadataJson = metadataJson,
                                 Author = author,
                                 ChangeNotes = docDto.Metadata.Description ?? $"Пакетная генерация из шаблона {entity.Id}",
                                 CreatedAt = now
@@ -285,11 +347,20 @@ namespace WordServer.Api.Services
                 DocumentStructureJson = JsonSerializer.Serialize(dto.Content, JsonOptions),
                 SettingsJson = JsonSerializer.Serialize(dto.Settings, JsonOptions),
                 MetadataJson = JsonSerializer.Serialize(dto.Metadata, JsonOptions),
+                SearchText = SearchTextBuilder.BuildForTemplate(dto.Id, dto.Name, dto.Description, dto.Metadata, dto.Content, dto.Settings),
+                ConcurrencyStamp = Guid.NewGuid(),
                 CreatedAt = DateTime.UtcNow
             };
 
             _db.Templates.Add(entity);
-            await _db.SaveChangesAsync();
+            try
+            {
+                await _db.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                return ServiceResult<TemplateDto>.Conflict($"Template with ID '{dto.Id}' already exists.");
+            }
 
             var createdDto = MapToDto(entity);
             await _jsonStorage.SaveTemplateJsonAsync(createdDto);
@@ -378,11 +449,20 @@ namespace WordServer.Api.Services
                 DocumentStructureJson = JsonSerializer.Serialize(extracted.Content, JsonOptions),
                 SettingsJson = JsonSerializer.Serialize(extracted.Settings, JsonOptions),
                 MetadataJson = JsonSerializer.Serialize(extracted.Metadata, JsonOptions),
+                SearchText = SearchTextBuilder.BuildForTemplate(templateId, templateName, templateDescription, extracted.Metadata, extracted.Content, extracted.Settings),
+                ConcurrencyStamp = Guid.NewGuid(),
                 CreatedAt = DateTime.UtcNow
             };
 
             _db.Templates.Add(entity);
-            await _db.SaveChangesAsync();
+            try
+            {
+                await _db.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                return ServiceResult<TemplateDto>.Conflict($"Template with ID '{templateId}' already exists.");
+            }
 
             var importedDto = MapToDto(entity);
             await _jsonStorage.SaveTemplateJsonAsync(importedDto);
@@ -417,8 +497,6 @@ namespace WordServer.Api.Services
                 return ServiceResult<TemplateDto>.NotFound($"Template '{id}' not found.");
             }
 
-            entity.Name = string.IsNullOrWhiteSpace(dto.Name) ? entity.Name : dto.Name;
-            entity.Description = dto.Description ?? entity.Description;
             if (dto.CategoryId.HasValue)
             {
                 if (!await _db.TemplateCategories.AnyAsync(c => c.Id == dto.CategoryId.Value))
@@ -427,6 +505,13 @@ namespace WordServer.Api.Services
                 }
                 entity.CategoryId = dto.CategoryId;
             }
+            else
+            {
+                entity.CategoryId = null;
+            }
+
+            entity.Name = string.IsNullOrWhiteSpace(dto.Name) ? entity.Name : dto.Name;
+            entity.Description = dto.Description ?? entity.Description;
             if (dto.Content != null)
             {
                 entity.DocumentStructureJson = JsonSerializer.Serialize(dto.Content, JsonOptions);
@@ -439,9 +524,26 @@ namespace WordServer.Api.Services
             {
                 entity.MetadataJson = JsonSerializer.Serialize(dto.Metadata, JsonOptions);
             }
+
+            var effectiveContent = dto.Content ?? DeserializeSafe<DocumentContentDto>(entity.DocumentStructureJson);
+            var effectiveSettings = dto.Settings ?? DeserializeSafe<DocumentSettingsDto>(entity.SettingsJson);
+            var effectiveMeta = dto.Metadata ?? DeserializeSafe<DocumentMetadataDto>(entity.MetadataJson);
+            entity.SearchText = SearchTextBuilder.BuildForTemplate(entity.Id, entity.Name, entity.Description, effectiveMeta, effectiveContent, effectiveSettings);
+            entity.ConcurrencyStamp = Guid.NewGuid();
             entity.UpdatedAt = DateTime.UtcNow;
 
-            await _db.SaveChangesAsync();
+            try
+            {
+                await _db.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ServiceResult<TemplateDto>.Conflict("Template was modified concurrently by another request. Reload and retry.");
+            }
+            catch (DbUpdateException)
+            {
+                return ServiceResult<TemplateDto>.Conflict("Template update conflicted with a concurrent write. Please retry.");
+            }
 
             var updatedDto = MapToDto(entity);
             await _jsonStorage.SaveTemplateJsonAsync(updatedDto);
@@ -472,8 +574,17 @@ namespace WordServer.Api.Services
             }
 
             entity.CategoryId = categoryId;
+            entity.ConcurrencyStamp = Guid.NewGuid();
             entity.UpdatedAt = DateTime.UtcNow;
-            await _db.SaveChangesAsync();
+
+            try
+            {
+                await _db.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ServiceResult<TemplateDto>.Conflict("Template was modified concurrently. Please retry.");
+            }
 
             var updatedDto = MapToDto(entity);
             await _jsonStorage.SaveTemplateJsonAsync(updatedDto);
@@ -492,37 +603,55 @@ namespace WordServer.Api.Services
                 return ServiceResult<bool>.BadRequest(ValidationRules.SafeIdErrorMessage);
             }
 
-            var entity = await _db.Templates.FirstOrDefaultAsync(t => t.Id == id);
-            if (entity == null)
+            var exists = await _db.Templates.AsNoTracking().AnyAsync(t => t.Id == id);
+            if (!exists)
             {
                 return ServiceResult<bool>.NotFound($"Template '{id}' not found.");
             }
 
-            var comments = await _db.DocumentComments.Where(c => c.DocumentId == id).ToListAsync();
-            _db.DocumentComments.RemoveRange(comments);
-            _db.Templates.Remove(entity);
-            await _db.SaveChangesAsync();
+            if (_db.Database.IsRelational())
+            {
+                await using var transaction = await _db.Database.BeginTransactionAsync();
+                await _db.DocumentComments.Where(c => c.DocumentId == id).ExecuteDeleteAsync();
+                var deletedRows = await _db.Templates.Where(t => t.Id == id).ExecuteDeleteAsync();
+                await transaction.CommitAsync();
+
+                if (deletedRows == 0)
+                {
+                    return ServiceResult<bool>.NotFound($"Template '{id}' not found.");
+                }
+            }
+            else
+            {
+                var entity = await _db.Templates.FirstOrDefaultAsync(t => t.Id == id);
+                if (entity == null)
+                {
+                    return ServiceResult<bool>.NotFound($"Template '{id}' not found.");
+                }
+
+                var comments = await _db.DocumentComments.Where(c => c.DocumentId == id).ToListAsync();
+                _db.DocumentComments.RemoveRange(comments);
+                _db.Templates.Remove(entity);
+                await _db.SaveChangesAsync();
+            }
+
             _jsonStorage.DeleteTemplateJson(id);
 
             return ServiceResult<bool>.NoContent();
         }
 
-        private static bool MatchesSearch(TemplateDto dto, string term)
+        private static T? DeserializeSafe<T>(string? json) where T : class
         {
-            if (ContainsIgnoreCase(dto.Id, term) ||
-                ContainsIgnoreCase(dto.Name, term) ||
-                ContainsIgnoreCase(dto.Description, term))
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            try
             {
-                return true;
+                return JsonSerializer.Deserialize<T>(json, JsonOptions);
             }
-
-            var serialized = JsonSerializer.Serialize(dto, JsonOptions);
-            return ContainsIgnoreCase(serialized, term);
+            catch
+            {
+                return null;
+            }
         }
-
-        private static bool ContainsIgnoreCase(string? source, string term) =>
-            !string.IsNullOrEmpty(source) &&
-            source.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0;
 
         private static TemplateDto MapToDto(TemplateEntity entity)
         {

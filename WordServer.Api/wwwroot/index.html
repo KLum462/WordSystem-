@@ -363,13 +363,37 @@
           </section>
         </div>
 
-        <!-- Вкладка 2: Проверка качества и ПДн -->
+        <!-- Вкладка 2: Проверка качества, ГОСТ-нормоконтроль и автоисправление -->
         <div id="inspPaneCheck" class="inspector-scroll hidden">
           <section class="insp-section">
-            <h3 class="insp-heading">Проверка документа</h3>
-            <p class="insp-hint">Анализирует текст на пустые абзацы, двойные пробелы, длинные предложения и персональные данные (email, телефоны).</p>
+            <h3 class="insp-heading">Проверка документа (ГОСТ и качество)</h3>
+            <p class="insp-hint">Проверяет объём (&gt; 30 стр.), обязательные разделы структуры ГОСТ, оформление раздела «Введение», пустые абзацы, лишние пробелы и персональные данные.</p>
             <button id="runCheckBtn" class="btn btn-primary btn-full btn-sm" type="button">Проверить качество</button>
             <div id="checkResultsBox" class="check-results hidden"></div>
+          </section>
+
+          <section id="autoFixSection" class="insp-section">
+            <h3 class="insp-heading">Автоисправление документа</h3>
+            <p class="insp-hint">Выполняет исправления с визуальным сравнением «До и После» перед сохранением новой версии в БД.</p>
+            <div class="autofix-options">
+              <label class="autofix-option">
+                <input id="afFixWhitespaceInput" type="checkbox" checked />
+                <span>Пробелы и пустые абзацы</span>
+              </label>
+              <label class="autofix-option">
+                <input id="afFixIntroInput" type="checkbox" checked />
+                <span>Оформление «Введения» по ГОСТ</span>
+              </label>
+              <label class="autofix-option">
+                <input id="afAddSectionsInput" type="checkbox" checked />
+                <span>Добавить обязательные разделы ГОСТ</span>
+              </label>
+              <label class="autofix-option">
+                <input id="afAnonymizePiiInput" type="checkbox" />
+                <span>Обезличить ПДн (email/телефоны)</span>
+              </label>
+            </div>
+            <button id="runAutoFixPreviewBtn" class="btn btn-secondary btn-full btn-sm" type="button">Исправить и сравнить (До / После)</button>
           </section>
         </div>
 
@@ -486,7 +510,7 @@
         <button id="closeDiffModalBtn" class="icon-close" type="button" aria-label="Закрыть">×</button>
       </div>
       <div class="diff-controls-bar">
-        <div class="diff-selectors">
+        <div id="diffSelectors" class="diff-selectors">
           <label class="diff-sel-label">
             <span>Базовая:</span>
             <select id="diffFromSelect" class="select-control select-compact"></select>
@@ -503,12 +527,14 @@
           <span>Только изменения</span>
         </label>
       </div>
+      <div id="autoFixDiffBanner" class="autofix-diff-banner hidden"></div>
       <div id="diffSummaryBar" class="diff-summary-bar hidden"></div>
       <div id="diffModalBody" class="modal-body diff-body">
         <div class="empty-note">Загрузка сравнения...</div>
       </div>
       <div class="modal-footer modal-footer-bar">
         <button id="closeDiffFooterBtn" class="btn btn-secondary" type="button">Закрыть</button>
+        <button id="applyAutoFixBtn" class="btn btn-primary hidden" type="button">Применить исправления (сохранить новую версию)</button>
       </div>
     </div>
   </div>

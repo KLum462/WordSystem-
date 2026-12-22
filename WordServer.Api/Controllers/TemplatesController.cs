@@ -30,10 +30,13 @@ namespace WordServer.Api.Controllers
         [HttpGet]
         public async Task<IActionResult> GetAllTemplates(
             [FromQuery] int? categoryId = null,
-            [FromQuery] string? search = null)
+            [FromQuery] string? search = null,
+            [FromQuery] int? page = null,
+            [FromQuery] int? pageSize = null)
         {
-            var items = await _templateService.GetAllAsync(categoryId, search);
-            return Ok(items);
+            var paged = await _templateService.GetAllAsync(categoryId, search, page, pageSize);
+            Response.Headers["X-Total-Count"] = paged.TotalCount.ToString();
+            return Ok(paged.Items);
         }
 
         [HttpGet("{id}")]

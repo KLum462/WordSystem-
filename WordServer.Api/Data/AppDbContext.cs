@@ -30,18 +30,33 @@ namespace WordServer.Api.Data
             {
                 entity.HasKey(e => e.Id);
                 entity.Property(e => e.Title).IsRequired().HasMaxLength(255);
+                entity.Property(e => e.ConcurrencyStamp).IsConcurrencyToken();
+                entity.HasIndex(e => e.CreatedAt);
+                entity.HasIndex(e => e.UpdatedAt);
             });
 
             modelBuilder.Entity<TemplateEntity>(entity =>
             {
                 entity.HasKey(e => e.Id);
                 entity.Property(e => e.Name).IsRequired().HasMaxLength(255);
+                entity.Property(e => e.ConcurrencyStamp).IsConcurrencyToken();
+                entity.HasIndex(e => e.CategoryId);
+                entity.HasIndex(e => e.CreatedAt);
+                entity.HasOne<TemplateCategoryEntity>()
+                    .WithMany()
+                    .HasForeignKey(e => e.CategoryId)
+                    .OnDelete(DeleteBehavior.SetNull);
             });
 
             modelBuilder.Entity<MetadataEntity>(entity =>
             {
                 entity.HasKey(e => e.Id);
                 entity.Property(e => e.Author).HasMaxLength(255);
+                entity.HasIndex(e => e.DocumentId);
+                entity.HasOne<DocumentEntity>()
+                    .WithMany()
+                    .HasForeignKey(e => e.DocumentId)
+                    .OnDelete(DeleteBehavior.Cascade);
             });
 
             modelBuilder.Entity<SettingEntity>(entity =>
@@ -53,6 +68,7 @@ namespace WordServer.Api.Data
             modelBuilder.Entity<LogEntryEntity>(entity =>
             {
                 entity.HasKey(e => e.Id);
+                entity.HasIndex(e => e.Timestamp);
             });
 
             modelBuilder.Entity<UserEntity>(entity =>
@@ -66,7 +82,11 @@ namespace WordServer.Api.Data
             modelBuilder.Entity<DocumentVersionEntity>(entity =>
             {
                 entity.HasKey(e => e.Id);
-                entity.HasIndex(e => new { e.DocumentId, e.VersionNumber });
+                entity.HasIndex(e => new { e.DocumentId, e.VersionNumber }).IsUnique();
+                entity.HasOne<DocumentEntity>()
+                    .WithMany()
+                    .HasForeignKey(e => e.DocumentId)
+                    .OnDelete(DeleteBehavior.Cascade);
             });
 
             modelBuilder.Entity<TemplateCategoryEntity>(entity =>
@@ -79,12 +99,14 @@ namespace WordServer.Api.Data
             {
                 entity.HasKey(e => e.Id);
                 entity.HasIndex(e => e.Timestamp);
+                entity.HasIndex(e => e.DocumentId);
             });
 
             modelBuilder.Entity<DocumentCommentEntity>(entity =>
             {
                 entity.HasKey(e => e.Id);
                 entity.HasIndex(e => e.DocumentId);
+                entity.HasIndex(e => new { e.DocumentId, e.EntityType });
             });
         }
     }

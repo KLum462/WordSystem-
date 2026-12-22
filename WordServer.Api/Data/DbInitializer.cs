@@ -20,7 +20,7 @@ namespace WordServer.Api.Data
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             PropertyNameCaseInsensitive = true,
-            WriteIndented = true,
+            WriteIndented = false,
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         };
 
@@ -31,7 +31,10 @@ namespace WordServer.Api.Data
             {
                 await context.Database.EnsureCreatedAsync();
                 await EnsureUserSecurityColumnsAsync(context);
+                await EnsureSchemaUpgradeColumnsAsync(context);
             }
+
+            DocumentEntity? seededDoc001 = null;
 
             // Seed sample document doc-001 if not present
             if (!await context.Documents.AnyAsync(d => d.Id == "doc-001"))
@@ -82,9 +85,12 @@ namespace WordServer.Api.Data
                     MetadataJson = JsonSerializer.Serialize(doc001.Metadata, JsonOptions),
                     ContentJson = JsonSerializer.Serialize(doc001.Content, JsonOptions),
                     SettingsJson = JsonSerializer.Serialize(doc001.Settings, JsonOptions),
+                    SearchText = SearchTextBuilder.BuildForDocument(doc001.Id, doc001.Title, doc001.Metadata, doc001.Content, doc001.Settings),
+                    ConcurrencyStamp = Guid.NewGuid(),
                     CreatedAt = DateTime.UtcNow
                 };
 
+                seededDoc001 = entity;
                 context.Documents.Add(entity);
 
                 // Add to Metadata table
@@ -178,6 +184,14 @@ namespace WordServer.Api.Data
                     DocumentStructureJson = JsonSerializer.Serialize(templateContent, JsonOptions),
                     SettingsJson = JsonSerializer.Serialize(templateSettings, JsonOptions),
                     MetadataJson = JsonSerializer.Serialize(templateMetadata, JsonOptions),
+                    SearchText = SearchTextBuilder.BuildForTemplate(
+                        "tpl-001",
+                        "Quarterly Status Report Template",
+                        "Standard corporate template with milestones and deliverables table",
+                        templateMetadata,
+                        templateContent,
+                        templateSettings),
+                    ConcurrencyStamp = Guid.NewGuid(),
                     CreatedAt = DateTime.UtcNow
                 });
             }
@@ -194,15 +208,25 @@ namespace WordServer.Api.Data
                         var gostTemplate = JsonSerializer.Deserialize<TemplateDto>(rawJson, JsonOptions);
                         if (gostTemplate != null)
                         {
+                            var gostId = string.IsNullOrWhiteSpace(gostTemplate.Id) ? "tpl-gost-stend" : gostTemplate.Id;
+                            var gostName = string.IsNullOrWhiteSpace(gostTemplate.Name) ? "Типовой шаблон ГОСТ (new_GOST_stend)" : gostTemplate.Name;
                             context.Templates.Add(new TemplateEntity
                             {
-                                Id = string.IsNullOrWhiteSpace(gostTemplate.Id) ? "tpl-gost-stend" : gostTemplate.Id,
-                                Name = string.IsNullOrWhiteSpace(gostTemplate.Name) ? "Типовой шаблон ГОСТ (new_GOST_stend)" : gostTemplate.Name,
+                                Id = gostId,
+                                Name = gostName,
                                 Description = gostTemplate.Description,
                                 CategoryId = gostCategoryId ?? gostTemplate.CategoryId ?? reportsCategoryId,
                                 DocumentStructureJson = JsonSerializer.Serialize(gostTemplate.Content, JsonOptions),
                                 SettingsJson = JsonSerializer.Serialize(gostTemplate.Settings, JsonOptions),
                                 MetadataJson = JsonSerializer.Serialize(gostTemplate.Metadata, JsonOptions),
+                                SearchText = SearchTextBuilder.BuildForTemplate(
+                                    gostId,
+                                    gostName,
+                                    gostTemplate.Description,
+                                    gostTemplate.Metadata,
+                                    gostTemplate.Content,
+                                    gostTemplate.Settings),
+                                ConcurrencyStamp = Guid.NewGuid(),
                                 CreatedAt = DateTime.UtcNow
                             });
                         }
@@ -311,9 +335,9 @@ namespace WordServer.Api.Data
 
             // Template Categories already seeded above before Templates
 
-            // Seed Document Version for doc-001 (and backfill legacy placeholder ContentJson so restore works)
+            // Seed Document Version for doc-001 (and backfill legacy placeholder ContentJson / SettingsJson so restore works)
             var doc001V1 = await context.DocumentVersions.FirstOrDefaultAsync(v => v.DocumentId == "doc-001" && v.VersionNumber == 1);
-            var doc001Entity = await context.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.Id == "doc-001");
+            var doc001Entity = seededDoc001 ?? await context.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.Id == "doc-001");
             if (doc001V1 == null)
             {
                 context.DocumentVersions.Add(new DocumentVersionEntity
@@ -322,15 +346,28 @@ namespace WordServer.Api.Data
                     VersionNumber = 1,
                     Title = doc001Entity?.Title ?? "Report",
                     ContentJson = doc001Entity?.ContentJson ?? "{\"paragraphs\":[{\"style\":\"Heading1\",\"text\":\"Heading\"},{\"style\":\"Normal\",\"text\":\"First paragraph\"},{\"style\":\"Normal\",\"text\":\"Second paragraph\"}],\"tables\":[{\"name\":\"Table1\",\"rows\":[[\"Column1\",\"Column2\"],[\"Value1\",\"Value2\"]]}]}",
+                    SettingsJson = doc001Entity?.SettingsJson ?? "{\"font\":\"Times New Roman\",\"fontSize\":12}",
+                    MetadataJson = doc001Entity?.MetadataJson ?? "{\"author\":\"Ivan\",\"createdAt\":\"2026-10-07T10:00:00Z\",\"description\":\"Official quarterly report\",\"version\":1}",
                     Author = "Ivan",
                     ChangeNotes = "Initial generation from internship template",
                     CreatedAt = DateTime.UtcNow
                 });
             }
-            else if (doc001Entity != null && doc001V1.ContentJson.Contains("Initial approved release", StringComparison.OrdinalIgnoreCase))
+            else if (doc001Entity != null)
             {
-                doc001V1.Title = doc001Entity.Title;
-                doc001V1.ContentJson = doc001Entity.ContentJson;
+                if (doc001V1.ContentJson.Contains("Initial approved release", StringComparison.OrdinalIgnoreCase))
+                {
+                    doc001V1.Title = doc001Entity.Title;
+                    doc001V1.ContentJson = doc001Entity.ContentJson;
+                }
+                if (string.IsNullOrWhiteSpace(doc001V1.SettingsJson) || doc001V1.SettingsJson == "{}")
+                {
+                    doc001V1.SettingsJson = doc001Entity.SettingsJson;
+                }
+                if (string.IsNullOrWhiteSpace(doc001V1.MetadataJson) || doc001V1.MetadataJson == "{}")
+                {
+                    doc001V1.MetadataJson = doc001Entity.MetadataJson;
+                }
             }
 
             // Seed Document Comment for doc-001
@@ -339,6 +376,7 @@ namespace WordServer.Api.Data
                 context.DocumentComments.Add(new DocumentCommentEntity
                 {
                     DocumentId = "doc-001",
+                    EntityType = "Document",
                     Author = "Mentor",
                     Comment = "Отличная структура отчета, все стили и таблица проверены.",
                     Resolved = true,
@@ -360,11 +398,13 @@ namespace WordServer.Api.Data
                 });
             }
 
+            await BackfillSearchAndConcurrencyAsync(context);
             await context.SaveChangesAsync();
 
             if (context.Database.IsRelational())
             {
                 await EnsureUserSecurityIndexesAsync(context);
+                await EnsureSchemaUpgradeIndexesAsync(context);
             }
 
             if (jsonStorage != null && jsonStorage.IsMirrorEnabled)
@@ -373,13 +413,74 @@ namespace WordServer.Api.Data
             }
         }
 
+        private static async Task BackfillSearchAndConcurrencyAsync(AppDbContext context)
+        {
+            var docsToBackfill = await context.Documents
+                .Where(d => d.SearchText == null || d.SearchText == "" || d.ConcurrencyStamp == Guid.Empty)
+                .ToListAsync();
+            foreach (var doc in docsToBackfill)
+            {
+                if (string.IsNullOrEmpty(doc.SearchText))
+                {
+                    var meta = DeserializeSafe<DocumentMetadataDto>(doc.MetadataJson);
+                    var content = DeserializeSafe<DocumentContentDto>(doc.ContentJson);
+                    var settings = DeserializeSafe<DocumentSettingsDto>(doc.SettingsJson);
+                    doc.SearchText = SearchTextBuilder.BuildForDocument(doc.Id, doc.Title, meta, content, settings);
+                }
+                if (doc.ConcurrencyStamp == Guid.Empty)
+                {
+                    doc.ConcurrencyStamp = Guid.NewGuid();
+                }
+            }
+
+            var templatesToBackfill = await context.Templates
+                .Where(t => t.SearchText == null || t.SearchText == "" || t.ConcurrencyStamp == Guid.Empty)
+                .ToListAsync();
+            foreach (var tpl in templatesToBackfill)
+            {
+                if (string.IsNullOrEmpty(tpl.SearchText))
+                {
+                    var meta = DeserializeSafe<DocumentMetadataDto>(tpl.MetadataJson);
+                    var content = DeserializeSafe<DocumentContentDto>(tpl.DocumentStructureJson);
+                    var settings = DeserializeSafe<DocumentSettingsDto>(tpl.SettingsJson);
+                    tpl.SearchText = SearchTextBuilder.BuildForTemplate(tpl.Id, tpl.Name, tpl.Description, meta, content, settings);
+                }
+                if (tpl.ConcurrencyStamp == Guid.Empty)
+                {
+                    tpl.ConcurrencyStamp = Guid.NewGuid();
+                }
+            }
+        }
+
+        private static T? DeserializeSafe<T>(string? json) where T : class
+        {
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            try
+            {
+                return JsonSerializer.Deserialize<T>(json, JsonOptions);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         private static async Task SyncJsonFilesAsync(AppDbContext context, JsonFileStorageService jsonStorage)
         {
-            var documents = await context.Documents.AsNoTracking().ToListAsync();
-            foreach (var entity in documents)
+            // Fetch only lightweight IDs first so warm startups do not load multi-MB JSON/base64 into memory
+            var documentIds = await context.Documents.AsNoTracking().Select(d => d.Id).ToListAsync();
+            var missingDocIds = documentIds
+                .Where(id => !File.Exists(jsonStorage.GetDocumentJsonPath(id)))
+                .ToList();
+
+            if (missingDocIds.Count > 0)
             {
-                var docPath = jsonStorage.GetDocumentJsonPath(entity.Id);
-                if (!File.Exists(docPath))
+                var missingDocs = await context.Documents
+                    .AsNoTracking()
+                    .Where(d => missingDocIds.Contains(d.Id))
+                    .ToListAsync();
+
+                foreach (var entity in missingDocs)
                 {
                     var docDto = new DocumentDto
                     {
@@ -393,11 +494,19 @@ namespace WordServer.Api.Data
                 }
             }
 
-            var templates = await context.Templates.AsNoTracking().ToListAsync();
-            foreach (var entity in templates)
+            var templateIds = await context.Templates.AsNoTracking().Select(t => t.Id).ToListAsync();
+            var missingTplIds = templateIds
+                .Where(id => !File.Exists(jsonStorage.GetTemplateJsonPath(id)))
+                .ToList();
+
+            if (missingTplIds.Count > 0)
             {
-                var tplPath = jsonStorage.GetTemplateJsonPath(entity.Id);
-                if (!File.Exists(tplPath))
+                var missingTemplates = await context.Templates
+                    .AsNoTracking()
+                    .Where(t => missingTplIds.Contains(t.Id))
+                    .ToListAsync();
+
+                foreach (var entity in missingTemplates)
                 {
                     var tplDto = new TemplateDto
                     {
@@ -530,6 +639,117 @@ namespace WordServer.Api.Data
                         "IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Users_ApiKeyPrefix' AND object_id = OBJECT_ID('Users')) CREATE INDEX [IX_Users_ApiKeyPrefix] ON [Users] ([ApiKeyPrefix]);");
                     await context.Database.ExecuteSqlRawAsync(
                         "IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Users_ApiKeyHash' AND object_id = OBJECT_ID('Users')) CREATE UNIQUE INDEX [IX_Users_ApiKeyHash] ON [Users] ([ApiKeyHash]);");
+                }
+            }
+            catch
+            {
+                // Ignore if already exists or non-applicable
+            }
+        }
+
+        private static async Task EnsureSchemaUpgradeColumnsAsync(AppDbContext context)
+        {
+            var provider = context.Database.ProviderName ?? string.Empty;
+            try
+            {
+                if (provider.Contains("Sqlite", StringComparison.OrdinalIgnoreCase))
+                {
+                    var conn = context.Database.GetDbConnection();
+                    if (conn.State != System.Data.ConnectionState.Open)
+                        await conn.OpenAsync();
+
+                    await EnsureSqliteColumnAsync(conn, "Documents", "SearchText", "TEXT NOT NULL DEFAULT ''");
+                    await EnsureSqliteColumnAsync(conn, "Documents", "ConcurrencyStamp", "TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'");
+                    await EnsureSqliteColumnAsync(conn, "Templates", "SearchText", "TEXT NOT NULL DEFAULT ''");
+                    await EnsureSqliteColumnAsync(conn, "Templates", "ConcurrencyStamp", "TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'");
+                    await EnsureSqliteColumnAsync(conn, "DocumentVersions", "SettingsJson", "TEXT NOT NULL DEFAULT '{}'");
+                    await EnsureSqliteColumnAsync(conn, "DocumentVersions", "MetadataJson", "TEXT NOT NULL DEFAULT '{}'");
+                    await EnsureSqliteColumnAsync(conn, "DocumentComments", "EntityType", "TEXT NOT NULL DEFAULT 'Document'");
+                }
+                else if (provider.Contains("Npgsql", StringComparison.OrdinalIgnoreCase))
+                {
+                    await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Documents\" ADD COLUMN IF NOT EXISTS \"SearchText\" text NOT NULL DEFAULT '';");
+                    await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Documents\" ADD COLUMN IF NOT EXISTS \"ConcurrencyStamp\" uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';");
+                    await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Templates\" ADD COLUMN IF NOT EXISTS \"SearchText\" text NOT NULL DEFAULT '';");
+                    await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Templates\" ADD COLUMN IF NOT EXISTS \"ConcurrencyStamp\" uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';");
+                    await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"DocumentVersions\" ADD COLUMN IF NOT EXISTS \"SettingsJson\" text NOT NULL DEFAULT '{}';");
+                    await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"DocumentVersions\" ADD COLUMN IF NOT EXISTS \"MetadataJson\" text NOT NULL DEFAULT '{}';");
+                    await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"DocumentComments\" ADD COLUMN IF NOT EXISTS \"EntityType\" character varying(32) NOT NULL DEFAULT 'Document';");
+                }
+                else if (provider.Contains("SqlServer", StringComparison.OrdinalIgnoreCase))
+                {
+                    await context.Database.ExecuteSqlRawAsync("IF COL_LENGTH('Documents', 'SearchText') IS NULL ALTER TABLE [Documents] ADD [SearchText] nvarchar(max) NOT NULL DEFAULT N'';");
+                    await context.Database.ExecuteSqlRawAsync("IF COL_LENGTH('Documents', 'ConcurrencyStamp') IS NULL ALTER TABLE [Documents] ADD [ConcurrencyStamp] uniqueidentifier NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';");
+                    await context.Database.ExecuteSqlRawAsync("IF COL_LENGTH('Templates', 'SearchText') IS NULL ALTER TABLE [Templates] ADD [SearchText] nvarchar(max) NOT NULL DEFAULT N'';");
+                    await context.Database.ExecuteSqlRawAsync("IF COL_LENGTH('Templates', 'ConcurrencyStamp') IS NULL ALTER TABLE [Templates] ADD [ConcurrencyStamp] uniqueidentifier NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';");
+                    await context.Database.ExecuteSqlRawAsync("IF COL_LENGTH('DocumentVersions', 'SettingsJson') IS NULL ALTER TABLE [DocumentVersions] ADD [SettingsJson] nvarchar(max) NOT NULL DEFAULT N'{}';");
+                    await context.Database.ExecuteSqlRawAsync("IF COL_LENGTH('DocumentVersions', 'MetadataJson') IS NULL ALTER TABLE [DocumentVersions] ADD [MetadataJson] nvarchar(max) NOT NULL DEFAULT N'{}';");
+                    await context.Database.ExecuteSqlRawAsync("IF COL_LENGTH('DocumentComments', 'EntityType') IS NULL ALTER TABLE [DocumentComments] ADD [EntityType] nvarchar(32) NOT NULL DEFAULT N'Document';");
+                }
+            }
+            catch
+            {
+                // Ignore if already exists or non-applicable
+            }
+        }
+
+        private static async Task EnsureSqliteColumnAsync(
+            System.Data.Common.DbConnection conn,
+            string tableName,
+            string columnName,
+            string columnDefinition)
+        {
+            var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = $"PRAGMA table_info('{tableName}');";
+                using var reader = await cmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    var name = reader["name"]?.ToString();
+                    if (!string.IsNullOrEmpty(name))
+                    {
+                        existing.Add(name);
+                    }
+                }
+            }
+
+            if (!existing.Contains(columnName))
+            {
+                using var alter = conn.CreateCommand();
+                alter.CommandText = $"ALTER TABLE \"{tableName}\" ADD COLUMN \"{columnName}\" {columnDefinition};";
+                await alter.ExecuteNonQueryAsync();
+            }
+        }
+
+        private static async Task EnsureSchemaUpgradeIndexesAsync(AppDbContext context)
+        {
+            var provider = context.Database.ProviderName ?? string.Empty;
+            try
+            {
+                if (provider.Contains("Sqlite", StringComparison.OrdinalIgnoreCase) ||
+                    provider.Contains("Npgsql", StringComparison.OrdinalIgnoreCase))
+                {
+                    await context.Database.ExecuteSqlRawAsync("CREATE INDEX IF NOT EXISTS \"IX_Documents_CreatedAt\" ON \"Documents\" (\"CreatedAt\");");
+                    await context.Database.ExecuteSqlRawAsync("CREATE INDEX IF NOT EXISTS \"IX_Documents_UpdatedAt\" ON \"Documents\" (\"UpdatedAt\");");
+                    await context.Database.ExecuteSqlRawAsync("CREATE INDEX IF NOT EXISTS \"IX_Templates_CategoryId\" ON \"Templates\" (\"CategoryId\");");
+                    await context.Database.ExecuteSqlRawAsync("CREATE INDEX IF NOT EXISTS \"IX_Templates_CreatedAt\" ON \"Templates\" (\"CreatedAt\");");
+                    await context.Database.ExecuteSqlRawAsync("CREATE INDEX IF NOT EXISTS \"IX_Metadata_DocumentId\" ON \"Metadata\" (\"DocumentId\");");
+                    await context.Database.ExecuteSqlRawAsync("CREATE INDEX IF NOT EXISTS \"IX_Logs_Timestamp\" ON \"Logs\" (\"Timestamp\");");
+                    await context.Database.ExecuteSqlRawAsync("CREATE INDEX IF NOT EXISTS \"IX_ProcessingHistory_DocumentId\" ON \"ProcessingHistory\" (\"DocumentId\");");
+                    await context.Database.ExecuteSqlRawAsync("CREATE INDEX IF NOT EXISTS \"IX_DocumentComments_DocumentId_EntityType\" ON \"DocumentComments\" (\"DocumentId\", \"EntityType\");");
+                    await context.Database.ExecuteSqlRawAsync("CREATE UNIQUE INDEX IF NOT EXISTS \"IX_DocumentVersions_DocumentId_VersionNumber\" ON \"DocumentVersions\" (\"DocumentId\", \"VersionNumber\");");
+                }
+                else if (provider.Contains("SqlServer", StringComparison.OrdinalIgnoreCase))
+                {
+                    await context.Database.ExecuteSqlRawAsync("IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Documents_CreatedAt' AND object_id = OBJECT_ID('Documents')) CREATE INDEX [IX_Documents_CreatedAt] ON [Documents] ([CreatedAt]);");
+                    await context.Database.ExecuteSqlRawAsync("IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Documents_UpdatedAt' AND object_id = OBJECT_ID('Documents')) CREATE INDEX [IX_Documents_UpdatedAt] ON [Documents] ([UpdatedAt]);");
+                    await context.Database.ExecuteSqlRawAsync("IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Templates_CategoryId' AND object_id = OBJECT_ID('Templates')) CREATE INDEX [IX_Templates_CategoryId] ON [Templates] ([CategoryId]);");
+                    await context.Database.ExecuteSqlRawAsync("IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Templates_CreatedAt' AND object_id = OBJECT_ID('Templates')) CREATE INDEX [IX_Templates_CreatedAt] ON [Templates] ([CreatedAt]);");
+                    await context.Database.ExecuteSqlRawAsync("IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Metadata_DocumentId' AND object_id = OBJECT_ID('Metadata')) CREATE INDEX [IX_Metadata_DocumentId] ON [Metadata] ([DocumentId]);");
+                    await context.Database.ExecuteSqlRawAsync("IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Logs_Timestamp' AND object_id = OBJECT_ID('Logs')) CREATE INDEX [IX_Logs_Timestamp] ON [Logs] ([Timestamp]);");
+                    await context.Database.ExecuteSqlRawAsync("IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_ProcessingHistory_DocumentId' AND object_id = OBJECT_ID('ProcessingHistory')) CREATE INDEX [IX_ProcessingHistory_DocumentId] ON [ProcessingHistory] ([DocumentId]);");
+                    await context.Database.ExecuteSqlRawAsync("IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_DocumentComments_DocumentId_EntityType' AND object_id = OBJECT_ID('DocumentComments')) CREATE INDEX [IX_DocumentComments_DocumentId_EntityType] ON [DocumentComments] ([DocumentId], [EntityType]);");
                 }
             }
             catch

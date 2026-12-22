@@ -20,7 +20,7 @@ namespace WordVstoAddIn
     {
         public LoadSourceMode Mode { get; set; }
         public string? DocumentId { get; set; }
-        public TemplateDto? Template { get; set; }
+        public TemplateSummaryDto? Template { get; set; }
         public bool SaveAsDocx { get; set; }
     }
 
@@ -252,7 +252,7 @@ namespace WordVstoAddIn
         }
         public static LoadDocumentSelection? PromptLoadDocument(
             List<DocumentSummaryDto> documents,
-            List<TemplateDto> templates,
+            List<TemplateSummaryDto> templates,
             string defaultId = "doc-001")
         {
             using var form = new Form

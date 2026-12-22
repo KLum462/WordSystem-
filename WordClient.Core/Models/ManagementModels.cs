@@ -19,6 +19,37 @@ namespace WordClient.Core.Models
         public DateTime? UpdatedAt { get; set; }
     }
 
+    public class TemplateSummaryDto
+    {
+        [StringLength(ValidationRules.MaxIdLength)]
+        public string Id { get; set; } = string.Empty;
+
+        [StringLength(ValidationRules.MaxTitleOrNameLength)]
+        public string Name { get; set; } = string.Empty;
+
+        [StringLength(ValidationRules.MaxDescriptionLength)]
+        public string? Description { get; set; }
+
+        public int? CategoryId { get; set; }
+
+        [StringLength(ValidationRules.MaxTitleOrNameLength)]
+        public string Author { get; set; } = string.Empty;
+
+        public DateTime CreatedAt { get; set; }
+        public DateTime? UpdatedAt { get; set; }
+    }
+
+    public class DocumentVersionSummaryDto
+    {
+        public int Id { get; set; }
+        public string DocumentId { get; set; } = string.Empty;
+        public int VersionNumber { get; set; }
+        public string Title { get; set; } = string.Empty;
+        public string Author { get; set; } = string.Empty;
+        public string? ChangeNotes { get; set; }
+        public DateTime CreatedAt { get; set; }
+    }
+
     public class TemplateCategoryDto
     {
         public int Id { get; set; }

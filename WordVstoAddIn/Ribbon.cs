@@ -185,7 +185,7 @@ namespace WordVstoAddIn
         {
             using var api = new ApiClient();
             List<DocumentSummaryDto> docs;
-            List<TemplateDto> templates;
+            List<TemplateSummaryDto> templates;
 
             try
             {
@@ -202,10 +202,10 @@ namespace WordVstoAddIn
             }
             catch
             {
-                templates = new List<TemplateDto>();
+                templates = new List<TemplateSummaryDto>();
             }
 
-            var pendingServerDoc = await RunOnUiAsync<(string DocumentId, string? SavePath)?>(() =>
+            var pendingLoad = await RunOnUiAsync<(bool IsTemplate, string Id, string? SavePath)?>(() =>
             {
                 var selection = RibbonDialogs.PromptLoadDocument(docs, templates, "doc-001");
                 if (selection == null) return null;
@@ -260,10 +260,39 @@ namespace WordVstoAddIn
 
                 if (selection.Mode == LoadSourceMode.ServerTemplate && selection.Template != null)
                 {
+                    return (true, selection.Template.Id, savePath);
+                }
+
+                if (string.IsNullOrWhiteSpace(selection.DocumentId)) return null;
+                return (false, selection.DocumentId!, savePath);
+            }).ConfigureAwait(false);
+
+            if (pendingLoad == null) return;
+
+            string? targetSavePath = pendingLoad.Value.SavePath;
+            if (pendingLoad.Value.IsTemplate)
+            {
+                var fullTemplate = await api.GetTemplateAsync(pendingLoad.Value.Id).ConfigureAwait(false);
+                if (fullTemplate == null)
+                {
+                    await RunOnUiAsync(() =>
+                    {
+                        MessageBox.Show(
+                            $"Шаблон «{pendingLoad.Value.Id}» не найден на сервере.",
+                            "Шаблон не найден",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning);
+                    }).ConfigureAwait(false);
+                    return;
+                }
+
+                await RunOnUiAsync(() =>
+                {
+                    using var wordService = new WordDocumentService(Globals.ThisAddIn?.Application);
                     Word.Document? tplDoc = null;
                     try
                     {
-                        tplDoc = wordService.GenerateDocumentFromTemplate(selection.Template, savePath);
+                        tplDoc = wordService.GenerateDocumentFromTemplate(fullTemplate, targetSavePath);
                     }
                     finally
                     {
@@ -271,22 +300,16 @@ namespace WordVstoAddIn
                     }
 
                     MessageBox.Show(
-                        $"Шаблон «{selection.Template.Name}» успешно сформирован в Word!" +
-                        (savePath != null ? $"\r\nСохранён в: {savePath}" : string.Empty),
+                        $"Шаблон «{fullTemplate.Name}» успешно сформирован в Word!" +
+                        (targetSavePath != null ? $"\r\nСохранён в: {targetSavePath}" : string.Empty),
                         "Шаблон загружен",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
-                    return null;
-                }
+                }).ConfigureAwait(false);
+                return;
+            }
 
-                if (string.IsNullOrWhiteSpace(selection.DocumentId)) return null;
-                return (selection.DocumentId!, savePath);
-            }).ConfigureAwait(false);
-
-            if (pendingServerDoc == null) return;
-
-            var docDto = await api.GetDocumentAsync(pendingServerDoc.Value.DocumentId).ConfigureAwait(false);
-            string? targetSavePath = pendingServerDoc.Value.SavePath;
+            var docDto = await api.GetDocumentAsync(pendingLoad.Value.Id).ConfigureAwait(false);
 
             await RunOnUiAsync(() =>
             {

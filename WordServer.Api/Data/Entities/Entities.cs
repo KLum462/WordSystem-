@@ -22,6 +22,14 @@ namespace WordServer.Api.Data.Entities
 
         public string SettingsJson { get; set; } = "{}";
 
+        /// <summary>
+        /// Pre-lowercased plain-text projection used for SQL search without loading JSON/base64 into memory.
+        /// </summary>
+        public string SearchText { get; set; } = string.Empty;
+
+        [ConcurrencyCheck]
+        public Guid ConcurrencyStamp { get; set; } = Guid.NewGuid();
+
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
         public DateTime? UpdatedAt { get; set; }
@@ -48,6 +56,14 @@ namespace WordServer.Api.Data.Entities
         public string MetadataJson { get; set; } = "{}";
 
         public int? CategoryId { get; set; }
+
+        /// <summary>
+        /// Pre-lowercased plain-text projection used for SQL search without loading JSON/base64 into memory.
+        /// </summary>
+        public string SearchText { get; set; } = string.Empty;
+
+        [ConcurrencyCheck]
+        public Guid ConcurrencyStamp { get; set; } = Guid.NewGuid();
 
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
@@ -171,6 +187,10 @@ namespace WordServer.Api.Data.Entities
 
         public string ContentJson { get; set; } = "{}";
 
+        public string SettingsJson { get; set; } = "{}";
+
+        public string MetadataJson { get; set; } = "{}";
+
         [MaxLength(255)]
         public string Author { get; set; } = string.Empty;
 
@@ -230,6 +250,9 @@ namespace WordServer.Api.Data.Entities
         [Required]
         [MaxLength(100)]
         public string DocumentId { get; set; } = string.Empty;
+
+        [MaxLength(32)]
+        public string EntityType { get; set; } = "Document";
 
         [MaxLength(255)]
         public string Author { get; set; } = string.Empty;

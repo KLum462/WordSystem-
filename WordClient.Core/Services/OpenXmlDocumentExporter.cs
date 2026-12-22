@@ -4,7 +4,10 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Xml.Linq;
 using WordClient.Core.Models;
 
@@ -16,7 +19,7 @@ namespace WordClient.Core.Services
     /// rich runs, embedded base64 images, structured tables (colSpan/rowSpan/borders/shading),
     /// Content Controls, page/section breaks, page setup margins, and headers/footers with PAGE fields.
     /// </summary>
-    public static class OpenXmlDocumentExporter
+    public static partial class OpenXmlDocumentExporter
     {
         private static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
         private static readonly XNamespace R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -38,9 +41,13 @@ namespace WordClient.Core.Services
             public readonly List<(string PartName, string ContentType, XDocument Doc, Dictionary<string, (string Type, string Target)>? Rels)> ExtraXmlParts = new();
             public readonly Dictionary<string, (string Type, string Target)> DocumentRels = new();
             public readonly Dictionary<string, string> StyleNameToId = new(StringComparer.OrdinalIgnoreCase);
+            public readonly Dictionary<string, string> TableStyleIds = new(StringComparer.OrdinalIgnoreCase);
+            public readonly Dictionary<string, NumberingDefinition> Numbering = new();
+            private readonly HashSet<int> _numberingIds = new();
+            private int _nextNumId = 1;
 
             private int _docRelCounter = 1;
-            private int _mediaCounter = 0;
+            private readonly Dictionary<string, (string Id, string Target)> _imagesByHash = new();
             private int _headerCounter = 0;
             private int _footerCounter = 0;
             private int _drawingId = 1;
@@ -48,19 +55,51 @@ namespace WordClient.Core.Services
             public string NextDocRelId() => $"rId{++_docRelCounter}";
             public int NextDrawingId() => _drawingId++;
 
-            public string RegisterImage(EmbeddedImageDto img, Dictionary<string, (string Type, string Target)> partRels, ref int partRelCounter)
+            public NumberingDefinition GetNumbering(string key)
             {
-                var bytes = Convert.FromBase64String(img.Base64Data);
-                var ext = ContentTypeToExtension(img.ContentType);
-                MediaExtensions.Add(ext);
+                if (Numbering.TryGetValue(key, out var existing)) return existing;
 
-                var fileName = $"image{++_mediaCounter}.{ext}";
-                var fullPath = $"word/media/{fileName}";
-                MediaParts[fullPath] = bytes;
+                // Preserve Word's original numId where possible. Other clients can use named keys.
+                if (!key.StartsWith("num-", StringComparison.Ordinal)
+                    || !int.TryParse(key.Substring(4), NumberStyles.None, CultureInfo.InvariantCulture, out int id)
+                    || id <= 0 || !_numberingIds.Add(id))
+                {
+                    while (!_numberingIds.Add(_nextNumId)) _nextNumId++;
+                    id = _nextNumId++;
+                }
+                var definition = new NumberingDefinition { Id = id };
+                Numbering.Add(key, definition);
+                return definition;
+            }
 
-                var rId = $"rId{++partRelCounter}";
-                partRels[rId] = ("http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", $"media/{fileName}");
-                return rId;
+            public string? RegisterImage(EmbeddedImageDto img, Dictionary<string, (string Type, string Target)> partRels)
+            {
+                byte[] bytes;
+                try
+                {
+                    bytes = Convert.FromBase64String(img.Base64Data);
+                }
+                catch (FormatException)
+                {
+                    return null;
+                }
+                if (bytes.Length == 0) return null;
+
+                using var sha = SHA256.Create();
+                var hash = Convert.ToBase64String(sha.ComputeHash(bytes));
+                if (!_imagesByHash.TryGetValue(hash, out var image))
+                {
+                    var ext = ContentTypeToExtension(img.ContentType);
+                    var index = _imagesByHash.Count + 1;
+                    image = ($"rIdImage{index}", $"media/image{index}.{ext}");
+                    _imagesByHash.Add(hash, image);
+                    MediaExtensions.Add(ext);
+                    MediaParts.Add("word/" + image.Target, bytes);
+                }
+
+                // Relationships are local to the document, header or footer, even for shared media.
+                partRels[image.Id] = ($"{R}/image", image.Target);
+                return image.Id;
             }
 
             public string AddHeaderPart(XDocument hdrDoc, Dictionary<string, (string Type, string Target)> hdrRels)
@@ -125,8 +164,24 @@ namespace WordClient.Core.Services
 
             var stylesDoc = BuildStylesXml(doc.Settings ?? new DocumentSettingsDto(), state);
             var documentDoc = BuildDocumentXml(doc, state);
+            AddTableStyles(stylesDoc, state);
+            if (state.Numbering.Count > 0)
+            {
+                state.DocumentRels[state.NextDocRelId()] = ($"{R}/numbering", "numbering.xml");
+                state.ExtraXmlParts.Add(("word/numbering.xml",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml", BuildNumberingXml(state), null));
+            }
+
+            var config = doc.Settings?.StructureConfig;
+            bool hasConfig = config != null && (config.Partitions?.Count > 0 || config.PictureNumberingMode.HasValue
+                || config.TableNumberingMode.HasValue || config.FormulaNumberingMode.HasValue);
+            if (hasConfig)
+            {
+                state.DocumentRels[state.NextDocRelId()] =
+                    ("http://schemas.kodeks.ru/construct/opc/relationships/CndDocumentConfigJson", "udata/data.json");
+            }
             var coreDoc = BuildCorePropsXml(doc);
-            var contentTypesDoc = BuildContentTypesXml(state);
+            var contentTypesDoc = BuildContentTypesXml(state, hasConfig);
             var rootRelsDoc = BuildRootRelsXml();
             var docRelsDoc = BuildRelsXml(state.DocumentRels);
 
@@ -137,6 +192,15 @@ namespace WordClient.Core.Services
             WriteXmlEntry(archive, "word/styles.xml", stylesDoc);
             WriteXmlEntry(archive, "word/document.xml", documentDoc);
             WriteXmlEntry(archive, "word/_rels/document.xml.rels", docRelsDoc);
+            if (hasConfig)
+            {
+                using var json = archive.CreateEntry("word/udata/data.json", CompressionLevel.Fastest).Open();
+                JsonSerializer.Serialize(json, new
+                {
+                    Structure = new { config!.Partitions },
+                    DefaultPreferences = new { config.PictureNumberingMode, config.TableNumberingMode, config.FormulaNumberingMode }
+                }, new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull });
+            }
 
             foreach (var extra in state.ExtraXmlParts)
             {
@@ -161,7 +225,6 @@ namespace WordClient.Core.Services
             var body = new XElement(W + "body");
             var content = doc.Content ?? new DocumentContentDto();
             var settings = doc.Settings ?? new DocumentSettingsDto();
-            int docImgRelCounter = 1000;
 
             // Split blocks into sections so each section gets its exact sectPr (PageSetup + HeadersFooters)
             var sections = SplitIntoSections(doc, content, settings);
@@ -176,15 +239,15 @@ namespace WordClient.Core.Services
                     var type = (block?.Type ?? "paragraph").ToLowerInvariant();
                     if (type == "paragraph" && block!.Paragraph != null)
                     {
-                        body.Add(BuildParagraphElement(block.Paragraph, state, state.DocumentRels, ref docImgRelCounter));
+                        body.Add(BuildParagraphElement(block.Paragraph, state, state.DocumentRels));
                     }
                     else if (type == "table" && block!.Table != null)
                     {
-                        body.Add(BuildTableElement(block.Table, state, state.DocumentRels, ref docImgRelCounter));
+                        body.Add(BuildTableElement(block.Table, state, state.DocumentRels));
                     }
                     else if (type == "toc" && block!.Toc != null)
                     {
-                        foreach (var tocP in BuildTocElements(block.Toc))
+                        foreach (var tocP in BuildTocElements(block.Toc, state))
                         {
                             body.Add(tocP);
                         }
@@ -250,7 +313,8 @@ namespace WordClient.Core.Services
                         current = new SectionBucket
                         {
                             PageSetup = sb.PageSetup ?? current.PageSetup,
-                            HeadersFooters = sb.HeadersFooters ?? current.HeadersFooters,
+                            // Omitted references already inherit from the previous section in Word.
+                            HeadersFooters = sb.HeadersFooters,
                             BreakType = sb.BreakType
                         };
                         result.Add(current);
@@ -302,7 +366,7 @@ namespace WordClient.Core.Services
             ParagraphDto para,
             ExportState state,
             Dictionary<string, (string Type, string Target)> partRels,
-            ref int partRelCounter)
+            ContentControlDto? cellControl = null)
         {
             var pElem = new XElement(W + "p");
             var pPr = BuildParagraphProperties(para, state);
@@ -314,12 +378,7 @@ namespace WordClient.Core.Services
                 {
                     if (!string.IsNullOrWhiteSpace(run.MathLatex))
                     {
-                        var mathText = !string.IsNullOrWhiteSpace(run.Text) ? run.Text : run.MathLatex!;
-                        var oMath = new XElement(M + "oMath",
-                            new XElement(M + "r",
-                                new XElement(M + "t",
-                                    new XAttribute(XNamespace.Xml + "space", "preserve"),
-                                    mathText)));
+                        var oMath = ConvertLatexToOmml(run.MathLatex!);
                         pElem.Add(run.MathDisplay == true ? new XElement(M + "oMathPara", oMath) : oMath);
                         continue;
                     }
@@ -332,8 +391,9 @@ namespace WordClient.Core.Services
 
                     if (run.Image != null && !string.IsNullOrWhiteSpace(run.Image.Base64Data))
                     {
-                        var imgRelId = state.RegisterImage(run.Image, partRels, ref partRelCounter);
-                        pElem.Add(new XElement(W + "r", BuildDrawingElement(run.Image, imgRelId, state.NextDrawingId())));
+                        var imgRelId = state.RegisterImage(run.Image, partRels);
+                        if (imgRelId != null)
+                            pElem.Add(new XElement(W + "r", BuildDrawingElement(run.Image, imgRelId, state.NextDrawingId())));
                     }
 
                     if (!string.IsNullOrEmpty(run.Text))
@@ -347,15 +407,26 @@ namespace WordClient.Core.Services
                 pElem.Add(BuildTextRunElement(para.Text, null));
             }
 
-            if (para.ContentControl != null)
+            // The extractor also exposes a cell's control on its paragraphs. JSON round trips
+            // lose reference identity, so compare the actual SDT properties before nesting.
+            var control = para.ContentControl;
+            if (control != null && (cellControl == null || control.Tag != cellControl.Tag
+                || control.Alias != cellControl.Alias || control.IsTemporary != cellControl.IsTemporary))
             {
-                return WrapInSdt(pElem, para.ContentControl);
+                return WrapInSdt(pElem, control);
             }
 
             return pElem;
         }
 
-        private static XElement? BuildParagraphProperties(ParagraphDto para, ExportState state)
+        private static XElement WordValue(string name, object value) =>
+            new XElement(W + name, new XAttribute(W + "val", value));
+
+        private static XElement? OnOff(string name, bool? value) =>
+            !value.HasValue ? null : value.Value ? new XElement(W + name) : WordValue(name, 0);
+
+        private static XElement? BuildParagraphProperties(ParagraphDto para, ExportState state,
+            bool? keepLines = null, string? definitionStyleId = null)
         {
             var pPr = new XElement(W + "pPr");
 
@@ -367,8 +438,10 @@ namespace WordClient.Core.Services
                 pPr.Add(new XElement(W + "pStyle", new XAttribute(W + "val", styleId)));
             }
 
-            if (para.KeepWithNext == true) pPr.Add(new XElement(W + "keepNext"));
-            if (para.PageBreakBefore == true) pPr.Add(new XElement(W + "pageBreakBefore"));
+            pPr.Add(OnOff("keepNext", para.KeepWithNext), OnOff("keepLines", keepLines),
+                OnOff("pageBreakBefore", para.PageBreakBefore));
+            if (para.ListNumbering != null)
+                pPr.Add(BuildNumberingProperties(para.ListNumbering, state, definitionStyleId));
 
             if (para.SpaceBeforePt.HasValue || para.SpaceAfterPt.HasValue || para.LineSpacingMultiple.HasValue)
             {
@@ -388,7 +461,8 @@ namespace WordClient.Core.Services
                 var ind = new XElement(W + "ind");
                 if (para.LeftIndentPt.HasValue) ind.Add(new XAttribute(W + "left", PtToTwips(para.LeftIndentPt.Value)));
                 if (para.RightIndentPt.HasValue) ind.Add(new XAttribute(W + "right", PtToTwips(para.RightIndentPt.Value)));
-                if (para.FirstLineIndentPt.HasValue) ind.Add(new XAttribute(W + "firstLine", PtToTwips(para.FirstLineIndentPt.Value)));
+                if (para.FirstLineIndentPt is double first)
+                    ind.Add(new XAttribute(W + (first < 0 ? "hanging" : "firstLine"), PtToTwips(Math.Abs(first))));
                 pPr.Add(ind);
             }
 
@@ -401,6 +475,53 @@ namespace WordClient.Core.Services
             }
 
             return pPr.HasElements ? pPr : null;
+        }
+
+        private sealed class NumberingDefinition
+        {
+            public int Id { get; set; }
+            public readonly Dictionary<int, (string? Format, string? Text, string? StyleId)> Levels = new();
+        }
+
+        private static XElement BuildNumberingProperties(ParagraphListDto list, ExportState state, string? styleId)
+        {
+            var definition = state.GetNumbering(list.ListKey ?? string.Empty);
+            int level = Math.Max(0, Math.Min(8, list.Level));
+            definition.Levels.TryGetValue(level, out var prior);
+            definition.Levels[level] = (prior.Format ?? list.NumberFormat, prior.Text ?? list.LevelText, prior.StyleId ?? styleId);
+            return new XElement(W + "numPr", WordValue("ilvl", level), WordValue("numId", definition.Id));
+        }
+
+        private static XDocument BuildNumberingXml(ExportState state)
+        {
+            var root = new XElement(W + "numbering", new XAttribute(XNamespace.Xmlns + "w", W));
+            foreach (var pair in state.Numbering)
+            {
+                var definition = pair.Value;
+                int lastLevel = definition.Levels.Keys.Max();
+                var abstractNum = new XElement(W + "abstractNum", new XAttribute(W + "abstractNumId", definition.Id),
+                    WordValue("multiLevelType", lastLevel == 0 ? "singleLevel" : "multilevel"));
+                if (pair.Key.Length > 0 && pair.Key != $"num-{definition.Id}")
+                    abstractNum.Add(WordValue("name", pair.Key));
+
+                // A sparse list can start at level 2 yet reference %1 and %2 in its label.
+                for (int level = 0; level <= lastLevel; level++)
+                {
+                    definition.Levels.TryGetValue(level, out var info);
+                    var format = info.Format ?? "decimal";
+                    var text = info.Text ?? (format == "bullet" ? "•" : format == "none" ? "" : $"%{level + 1}.");
+                    abstractNum.Add(new XElement(W + "lvl", new XAttribute(W + "ilvl", level),
+                        WordValue("start", 1), WordValue("numFmt", format),
+                        info.StyleId != null ? WordValue("pStyle", info.StyleId) : null,
+                        WordValue("suff", "space"), WordValue("lvlText", text)));
+                }
+                root.Add(abstractNum);
+            }
+            // All abstract definitions must precede the concrete list instances.
+            foreach (var definition in state.Numbering.Values)
+                root.Add(new XElement(W + "num", new XAttribute(W + "numId", definition.Id),
+                    WordValue("abstractNumId", definition.Id)));
+            return new XDocument(new XDeclaration("1.0", "utf-8", "yes"), root);
         }
 
         private static XElement BuildTextRunElement(string text, TextRunDto? style)
@@ -454,14 +575,13 @@ namespace WordClient.Core.Services
                     new XAttribute(W + "hAnsi", run.FontName!),
                     new XAttribute(W + "cs", run.FontName!)));
             }
-            if (run.Bold == true) rPr.Add(new XElement(W + "b"));
-            if (run.Italic == true) rPr.Add(new XElement(W + "i"));
-            if (run.AllCaps == true) rPr.Add(new XElement(W + "caps"));
-            if (run.Underline == true) rPr.Add(new XElement(W + "u", new XAttribute(W + "val", "single")));
+            rPr.Add(OnOff("b", run.Bold), OnOff("i", run.Italic), OnOff("caps", run.AllCaps));
             if (!string.IsNullOrWhiteSpace(run.ColorHex))
             {
                 rPr.Add(new XElement(W + "color", new XAttribute(W + "val", run.ColorHex!.TrimStart('#'))));
             }
+            if (run.LetterSpacingPt.HasValue)
+                rPr.Add(WordValue("spacing", PtToTwips(run.LetterSpacingPt.Value)));
             if (run.FontSize.HasValue && run.FontSize.Value > 0)
             {
                 var halfPts = (int)Math.Round(run.FontSize.Value * 2.0);
@@ -469,6 +589,7 @@ namespace WordClient.Core.Services
                 rPr.Add(new XElement(W + "szCs", new XAttribute(W + "val", halfPts)));
             }
 
+            if (run.Underline.HasValue) rPr.Add(WordValue("u", run.Underline.Value ? "single" : "none"));
             return rPr.HasElements ? rPr : null;
         }
 
@@ -505,15 +626,62 @@ namespace WordClient.Core.Services
                                         new XElement(A + "avLst"))))))));
         }
 
+        // StructuredRows contains only origins. Interleave them with the previous row's
+        // vertical merges in grid order, counting gridSpan rather than physical cells.
+        private static IEnumerable<(TableRowDto Row, List<(TableCellDto Cell, bool Continuation)> Cells)>
+            LayoutTableRows(List<TableRowDto> rows)
+        {
+            var active = new List<(int Column, int LastRow, TableCellDto Cell)>();
+            for (int r = 0; r < rows.Count; r++)
+            {
+                var row = rows[r];
+                var cells = new List<(TableCellDto, bool)>();
+                var next = new List<(int Column, int LastRow, TableCellDto Cell)>();
+                int column = 0, index = 0, merge = 0;
+                while (index < row.Cells.Count || merge < active.Count)
+                {
+                    if (merge < active.Count && active[merge].Column == column)
+                    {
+                        var continuation = active[merge++];
+                        cells.Add((continuation.Cell, true));
+                        if (continuation.LastRow > r) next.Add(continuation);
+                        column += Math.Max(1, continuation.Cell.ColSpan);
+                        continue;
+                    }
+
+                    // A short row or an over-wide cell must not shift a later continuation.
+                    if (merge < active.Count && (index == row.Cells.Count ||
+                        row.Cells[index].ColSpan > active[merge].Column - column))
+                    {
+                        cells.Add((new TableCellDto { ColSpan = active[merge].Column - column }, false));
+                        column = active[merge].Column;
+                        continue;
+                    }
+
+                    var cell = row.Cells[index++];
+                    cells.Add((cell, false));
+                    if (cell.RowSpan > 1)
+                        next.Add((column, r + Math.Min(cell.RowSpan, rows.Count - r) - 1, cell));
+                    column += Math.Max(1, cell.ColSpan);
+                }
+                active = next;
+                yield return (row, cells);
+            }
+        }
+
         private static XElement BuildTableElement(
             TableDto table,
             ExportState state,
-            Dictionary<string, (string Type, string Target)> partRels,
-            ref int partRelCounter)
+            Dictionary<string, (string Type, string Target)> partRels)
         {
             var tbl = new XElement(W + "tbl");
-            var tblPr = new XElement(W + "tblPr",
-                new XElement(W + "tblStyle", new XAttribute(W + "val", "TableGrid")));
+            var styleName = string.IsNullOrWhiteSpace(table.StyleName) ? "Table Grid" : table.StyleName!;
+            if (!state.TableStyleIds.TryGetValue(styleName, out var styleId))
+            {
+                styleId = styleName == "Table Grid" ? "TableGrid" : $"TableStyle{state.TableStyleIds.Count + 1}";
+                state.TableStyleIds.Add(styleName, styleId);
+            }
+            var tblPr = new XElement(W + "tblPr", WordValue("tblStyle", styleId));
 
             if (table.WidthPt.HasValue && table.WidthPt.Value > 0)
             {
@@ -527,36 +695,20 @@ namespace WordClient.Core.Services
             var align = MapAlignmentToOpenXml(table.Alignment);
             if (align != null) tblPr.Add(new XElement(W + "jc", new XAttribute(W + "val", align)));
 
-            var bordersElem = BuildBordersElement(W + "tblBorders", table.Borders ?? DefaultTableBorders());
+            var bordersElem = BuildBordersElement(W + "tblBorders", table.Borders);
             if (bordersElem != null) tblPr.Add(bordersElem);
             tbl.Add(tblPr);
 
-            // Grid columns
+            // Fill the grid after placement so continued cells contribute their full width.
             var tblGrid = new XElement(W + "tblGrid");
-            if (table.ColumnWidthsPt != null && table.ColumnWidthsPt.Count > 0)
-            {
-                foreach (var w in table.ColumnWidthsPt)
-                {
-                    tblGrid.Add(new XElement(W + "gridCol", new XAttribute(W + "w", PtToTwips(w))));
-                }
-            }
-            else
-            {
-                int cols = table.StructuredRows != null && table.StructuredRows.Count > 0
-                    ? table.StructuredRows.Max(r => r.Cells.Sum(c => Math.Max(1, c.ColSpan)))
-                    : table.Rows.Count > 0 ? table.Rows.Max(r => r.Count) : 1;
-                int eachW = Math.Max(1000, 9000 / Math.Max(1, cols));
-                for (int i = 0; i < cols; i++)
-                {
-                    tblGrid.Add(new XElement(W + "gridCol", new XAttribute(W + "w", eachW)));
-                }
-            }
+            int columns = Math.Max(1, table.ColumnWidthsPt?.Count ?? 0);
             tbl.Add(tblGrid);
 
             if (table.StructuredRows != null && table.StructuredRows.Count > 0)
             {
-                foreach (var row in table.StructuredRows)
+                foreach (var (row, cells) in LayoutTableRows(table.StructuredRows))
                 {
+                    columns = Math.Max(columns, cells.Sum(c => Math.Max(1, c.Cell.ColSpan)));
                     var tr = new XElement(W + "tr");
                     var trPr = new XElement(W + "trPr");
                     if (row.HeightPt.HasValue && row.HeightPt.Value > 0)
@@ -568,7 +720,7 @@ namespace WordClient.Core.Services
                     if (rAlign != null) trPr.Add(new XElement(W + "jc", new XAttribute(W + "val", rAlign)));
                     if (trPr.HasElements) tr.Add(trPr);
 
-                    foreach (var cell in row.Cells)
+                    foreach (var (cell, continuation) in cells)
                     {
                         var tc = new XElement(W + "tc");
                         var tcPr = new XElement(W + "tcPr");
@@ -580,6 +732,8 @@ namespace WordClient.Core.Services
                         {
                             tcPr.Add(new XElement(W + "gridSpan", new XAttribute(W + "val", cell.ColSpan)));
                         }
+                        if (continuation) tcPr.Add(new XElement(W + "vMerge"));
+                        else if (cell.RowSpan > 1) tcPr.Add(WordValue("vMerge", "restart"));
                         var cellBorders = BuildBordersElement(W + "tcBorders", cell.Borders);
                         if (cellBorders != null) tcPr.Add(cellBorders);
                         if (!string.IsNullOrWhiteSpace(cell.ShadingHex))
@@ -595,11 +749,11 @@ namespace WordClient.Core.Services
                         }
                         if (tcPr.HasElements) tc.Add(tcPr);
 
-                        if (cell.Paragraphs.Count > 0)
+                        if (!continuation && cell.Paragraphs.Count > 0)
                         {
                             foreach (var p in cell.Paragraphs)
                             {
-                                tc.Add(BuildParagraphElement(p, state, partRels, ref partRelCounter));
+                                tc.Add(BuildParagraphElement(p, state, partRels, cell.ContentControl));
                             }
                         }
                         else
@@ -607,7 +761,7 @@ namespace WordClient.Core.Services
                             tc.Add(new XElement(W + "p"));
                         }
 
-                        tr.Add(cell.ContentControl != null ? WrapInSdt(tc, cell.ContentControl) : tc);
+                        tr.Add(!continuation && cell.ContentControl != null ? WrapInSdt(tc, cell.ContentControl) : tc);
                     }
 
                     tbl.Add(tr);
@@ -617,6 +771,7 @@ namespace WordClient.Core.Services
             {
                 for (int r = 0; r < table.Rows.Count; r++)
                 {
+                    columns = Math.Max(columns, table.Rows[r].Count);
                     var tr = new XElement(W + "tr");
                     bool isHeader = r == 0 && table.HasHeaderRow != false;
                     if (isHeader) tr.Add(new XElement(W + "trPr", new XElement(W + "tblHeader")));
@@ -631,25 +786,55 @@ namespace WordClient.Core.Services
                                 ? new List<TextRunDto> { new TextRunDto { Text = cellText!, Bold = true } }
                                 : null
                         };
-                        tr.Add(new XElement(W + "tc", BuildParagraphElement(p, state, partRels, ref partRelCounter)));
+                        tr.Add(new XElement(W + "tc", BuildParagraphElement(p, state, partRels)));
                     }
 
                     tbl.Add(tr);
                 }
             }
 
+            int defaultWidth = Math.Max(1000, 9000 / columns);
+            for (int i = 0; i < columns; i++)
+            {
+                int width = table.ColumnWidthsPt != null && i < table.ColumnWidthsPt.Count
+                    ? PtToTwips(table.ColumnWidthsPt[i]) : defaultWidth;
+                tblGrid.Add(new XElement(W + "gridCol", new XAttribute(W + "w", width)));
+            }
             return tbl;
         }
 
-        private static IEnumerable<XElement> BuildTocElements(TableOfContentsDto toc)
+        private static void AddTableStyles(XDocument stylesDoc, ExportState state)
+        {
+            foreach (var style in state.TableStyleIds)
+            {
+                stylesDoc.Root!.Add(new XElement(W + "style",
+                    new XAttribute(W + "type", "table"), new XAttribute(W + "styleId", style.Value),
+                    WordValue("name", style.Key),
+                    new XElement(W + "tblPr", BuildBordersElement(W + "tblBorders", DefaultTableBorders()))));
+            }
+        }
+
+        private static IEnumerable<XElement> BuildTocElements(TableOfContentsDto toc, ExportState state)
         {
             var instr = $@" TOC \o ""{toc.UpperHeadingLevel}-{toc.LowerHeadingLevel}"" {(toc.UseHyperlinks ? @"\h " : "")}\z \u ";
-            yield return new XElement(W + "p",
-                new XElement(W + "r", new XElement(W + "fldChar", new XAttribute(W + "fldCharType", "begin"))),
-                new XElement(W + "r", new XElement(W + "instrText", new XAttribute(XNamespace.Xml + "space", "preserve"), instr)),
-                new XElement(W + "r", new XElement(W + "fldChar", new XAttribute(W + "fldCharType", "separate"))),
-                new XElement(W + "r", new XElement(W + "t", toc.SampleEntries?.FirstOrDefault() ?? "Оглавление")),
-                new XElement(W + "r", new XElement(W + "fldChar", new XAttribute(W + "fldCharType", "end"))));
+            var entries = toc.SampleEntries;
+            int count = Math.Max(1, entries?.Count ?? 0);
+            for (int i = 0; i < count; i++)
+            {
+                var p = new XElement(W + "p");
+                if (state.StyleNameToId.TryGetValue("toc 1", out var id))
+                    p.Add(new XElement(W + "pPr", WordValue("pStyle", id)));
+                if (i == 0)
+                {
+                    p.Add(new XElement(W + "r", new XElement(W + "fldChar", new XAttribute(W + "fldCharType", "begin"))),
+                        new XElement(W + "r", new XElement(W + "instrText", new XAttribute(XNamespace.Xml + "space", "preserve"), instr)),
+                        new XElement(W + "r", new XElement(W + "fldChar", new XAttribute(W + "fldCharType", "separate"))));
+                }
+                if (entries?.Count > 0) p.Add(BuildTextRunElement(entries[i], null));
+                if (i == count - 1)
+                    p.Add(new XElement(W + "r", new XElement(W + "fldChar", new XAttribute(W + "fldCharType", "end"))));
+                yield return p;
+            }
         }
 
         private static XElement BuildSectPr(PageSetupDto? ps, HeadersFootersDto? hf, string? breakType, ExportState state)
@@ -720,7 +905,6 @@ namespace WordClient.Core.Services
         private static string? BuildHeaderFooterXml(HeaderFooterContentDto part, bool isHeader, ExportState state)
         {
             var partRels = new Dictionary<string, (string Type, string Target)>();
-            int partRelCounter = 0;
 
             var root = new XElement(W + (isHeader ? "hdr" : "ftr"),
                 new XAttribute(XNamespace.Xmlns + "w", W),
@@ -739,11 +923,11 @@ namespace WordClient.Core.Services
                     {
                         hasPageField = true;
                     }
-                    root.Add(BuildParagraphElement(blk.Paragraph, state, partRels, ref partRelCounter));
+                    root.Add(BuildParagraphElement(blk.Paragraph, state, partRels));
                 }
                 else if (type == "table" && blk!.Table != null)
                 {
-                    root.Add(BuildTableElement(blk.Table, state, partRels, ref partRelCounter));
+                    root.Add(BuildTableElement(blk.Table, state, partRels));
                 }
             }
 
@@ -781,76 +965,68 @@ namespace WordClient.Core.Services
                             new XElement(W + "sz", new XAttribute(W + "val", halfPts)),
                             new XElement(W + "szCs", new XAttribute(W + "val", halfPts))))));
 
-            var addedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            void AddParagraphStyle(string id, string name, bool isDefault, int? outlineLvl, bool bold, int? sizeHalfPts, string? fontOverride, string? align)
+            // Resolve names to ids in a first pass: a base style may follow its child.
+            // Input definitions (including Normal and Heading 1) take precedence over fallbacks.
+            var styles = new List<(string Id, StyleDefinitionDto Style, bool Custom)>();
+            void Register(StyleDefinitionDto style, bool custom)
             {
-                if (!addedIds.Add(id)) return;
-                state.StyleNameToId[name] = id;
+                if (string.IsNullOrWhiteSpace(style.Name)) return;
+                var id = string.IsNullOrWhiteSpace(style.Id) ? SanitizeStyleId(style.Name) : style.Id!;
+                if (state.StyleNameToId.ContainsKey(style.Name)) return;
+                if (state.StyleNameToId.ContainsKey(id))
+                {
+                    if (!custom) return;
+                    id = $"ParagraphStyle{styles.Count + 1}";
+                }
+                state.StyleNameToId[style.Name] = id;
                 state.StyleNameToId[id] = id;
-
-                var st = new XElement(W + "style",
-                    new XAttribute(W + "type", "paragraph"),
-                    new XAttribute(W + "styleId", id));
-                if (isDefault) st.Add(new XAttribute(W + "default", "1"));
-                st.Add(new XElement(W + "name", new XAttribute(W + "val", name)));
-
-                var pPr = new XElement(W + "pPr");
-                if (outlineLvl.HasValue && outlineLvl.Value >= 1 && outlineLvl.Value <= 9)
-                {
-                    pPr.Add(new XElement(W + "outlineLvl", new XAttribute(W + "val", outlineLvl.Value - 1)));
-                }
-                var jc = MapAlignmentToOpenXml(align);
-                if (jc != null) pPr.Add(new XElement(W + "jc", new XAttribute(W + "val", jc)));
-                if (pPr.HasElements) st.Add(pPr);
-
-                var rPr = new XElement(W + "rPr");
-                if (!string.IsNullOrWhiteSpace(fontOverride))
-                {
-                    rPr.Add(new XElement(W + "rFonts",
-                        new XAttribute(W + "ascii", fontOverride!),
-                        new XAttribute(W + "hAnsi", fontOverride!),
-                        new XAttribute(W + "cs", fontOverride!)));
-                }
-                if (bold) rPr.Add(new XElement(W + "b"));
-                if (sizeHalfPts.HasValue)
-                {
-                    rPr.Add(new XElement(W + "sz", new XAttribute(W + "val", sizeHalfPts.Value)));
-                    rPr.Add(new XElement(W + "szCs", new XAttribute(W + "val", sizeHalfPts.Value)));
-                }
-                if (rPr.HasElements) st.Add(rPr);
-
-                root.Add(st);
+                styles.Add((id, style, custom));
             }
-
-            AddParagraphStyle("Normal", "Normal", isDefault: true, null, false, halfPts, font, null);
-            AddParagraphStyle("Heading1", "Heading 1", false, 1, true, halfPts + 8, font, null);
-            AddParagraphStyle("Heading2", "Heading 2", false, 2, true, halfPts + 4, font, null);
-            AddParagraphStyle("Heading3", "Heading 3", false, 3, true, halfPts + 2, font, null);
 
             if (settings.Styles != null)
-            {
-                foreach (var s in settings.Styles)
-                {
-                    if (string.IsNullOrWhiteSpace(s.Name)) continue;
-                    var sid = !string.IsNullOrWhiteSpace(s.Id) ? s.Id! : SanitizeStyleId(s.Name);
-                    AddParagraphStyle(
-                        sid,
-                        s.Name,
-                        isDefault: false,
-                        s.OutlineLevel,
-                        s.Bold == true,
-                        s.FontSize.HasValue ? (int)Math.Round(s.FontSize.Value * 2.0) : null,
-                        s.FontName,
-                        s.Alignment);
-                }
-            }
+                foreach (var style in settings.Styles) Register(style, true);
 
-            // Standard TableGrid style
-            root.Add(new XElement(W + "style",
-                new XAttribute(W + "type", "table"),
-                new XAttribute(W + "styleId", "TableGrid"),
-                new XElement(W + "name", new XAttribute(W + "val", "Table Grid"))));
+            Register(new StyleDefinitionDto { Name = "Normal", FontName = font, FontSize = halfPts / 2.0 }, false);
+            for (int level = 1; level <= 3; level++)
+            {
+                string name = $"Heading {level}";
+                Register(new StyleDefinitionDto
+                {
+                    Name = name, OutlineLevel = level, FontName = font, Bold = true,
+                    FontSize = halfPts / 2.0 + (level == 1 ? 4 : level == 2 ? 2 : 1)
+                }, false);
+                if (state.StyleNameToId.TryGetValue(name, out var headingId))
+                    state.StyleNameToId[$"Heading{level}"] = headingId;
+            }
+            Register(new StyleDefinitionDto { Name = "toc 1", Id = "TOC1" }, false);
+
+            foreach (var (id, style, custom) in styles)
+            {
+                var st = new XElement(W + "style", new XAttribute(W + "type", "paragraph"), new XAttribute(W + "styleId", id));
+                if (id == state.StyleNameToId["Normal"]) st.Add(new XAttribute(W + "default", "1"));
+                else if (custom) st.Add(new XAttribute(W + "customStyle", "1"));
+                st.Add(WordValue("name", style.Name));
+                if (!string.IsNullOrWhiteSpace(style.BasedOn))
+                {
+                    var baseId = state.StyleNameToId.TryGetValue(style.BasedOn!, out var parent) ? parent : style.BasedOn!;
+                    if (baseId != id) st.Add(WordValue("basedOn", baseId));
+                }
+
+                st.Add(BuildParagraphProperties(new ParagraphDto
+                {
+                    Style = string.Empty,
+                    OutlineLevel = style.OutlineLevel, Alignment = style.Alignment,
+                    FirstLineIndentPt = style.FirstLineIndentPt, LeftIndentPt = style.LeftIndentPt, RightIndentPt = style.RightIndentPt,
+                    SpaceBeforePt = style.SpaceBeforePt, SpaceAfterPt = style.SpaceAfterPt, LineSpacingMultiple = style.LineSpacingMultiple,
+                    PageBreakBefore = style.PageBreakBefore, KeepWithNext = style.KeepWithNext, ListNumbering = style.ListNumbering
+                }, state, style.KeepLinesTogether, id));
+                st.Add(BuildRunProperties(new TextRunDto
+                {
+                    FontName = style.FontName, FontSize = style.FontSize, Bold = style.Bold, Italic = style.Italic,
+                    Underline = style.Underline, AllCaps = style.AllCaps, ColorHex = style.ColorHex
+                }));
+                root.Add(st);
+            }
 
             return new XDocument(new XDeclaration("1.0", "utf-8", "yes"), root);
         }
@@ -873,11 +1049,14 @@ namespace WordClient.Core.Services
             return new XDocument(new XDeclaration("1.0", "utf-8", "yes"), root);
         }
 
-        private static XDocument BuildContentTypesXml(ExportState state)
+        private static XDocument BuildContentTypesXml(ExportState state, bool hasConfig)
         {
             var root = new XElement(CtNs + "Types",
                 new XElement(CtNs + "Default", new XAttribute("Extension", "rels"), new XAttribute("ContentType", "application/vnd.openxmlformats-package.relationships+xml")),
                 new XElement(CtNs + "Default", new XAttribute("Extension", "xml"), new XAttribute("ContentType", "application/xml")));
+
+            if (hasConfig)
+                root.Add(new XElement(CtNs + "Default", new XAttribute("Extension", "json"), new XAttribute("ContentType", "application/json")));
 
             foreach (var ext in state.MediaExtensions)
             {
@@ -1019,6 +1198,9 @@ namespace WordClient.Core.Services
                 "image/bmp" => "bmp",
                 "image/svg+xml" => "svg",
                 "image/webp" => "webp",
+                "image/x-emf" or "image/emf" => "emf",
+                "image/x-wmf" or "image/wmf" => "wmf",
+                "image/tiff" => "tiff",
                 _ => "jpg"
             };
         }
@@ -1032,6 +1214,9 @@ namespace WordClient.Core.Services
                 "bmp" => "image/bmp",
                 "svg" => "image/svg+xml",
                 "webp" => "image/webp",
+                "emf" => "image/x-emf",
+                "wmf" => "image/x-wmf",
+                "tif" or "tiff" => "image/tiff",
                 _ => "image/jpeg"
             };
         }

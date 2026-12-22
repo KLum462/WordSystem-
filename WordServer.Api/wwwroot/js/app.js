@@ -33,6 +33,8 @@
     versions: [],
     comments: [],
     diffData: null,
+    diffMode: "versions", // "versions" | "beforeAfter"
+    autoFixPreview: null,
     batchMode: "json", // "json" | "csv"
     batchRows: []
   };
@@ -157,6 +159,11 @@
 
   const runCheckBtn = document.getElementById("runCheckBtn");
   const checkResultsBox = document.getElementById("checkResultsBox");
+  const afFixWhitespaceInput = document.getElementById("afFixWhitespaceInput");
+  const afFixIntroInput = document.getElementById("afFixIntroInput");
+  const afAddSectionsInput = document.getElementById("afAddSectionsInput");
+  const afAnonymizePiiInput = document.getElementById("afAnonymizePiiInput");
+  const runAutoFixPreviewBtn = document.getElementById("runAutoFixPreviewBtn");
   const versionsList = document.getElementById("versionsList");
   const commentForm = document.getElementById("commentForm");
   const commentInput = document.getElementById("commentInput");
@@ -194,12 +201,15 @@
   const closeDiffFooterBtn = document.getElementById("closeDiffFooterBtn");
   const diffModalTitle = document.getElementById("diffModalTitle");
   const diffModalSubtitle = document.getElementById("diffModalSubtitle");
+  const diffSelectors = document.getElementById("diffSelectors");
   const diffFromSelect = document.getElementById("diffFromSelect");
   const diffToSelect = document.getElementById("diffToSelect");
   const diffReloadBtn = document.getElementById("diffReloadBtn");
   const diffOnlyChangesInput = document.getElementById("diffOnlyChangesInput");
+  const autoFixDiffBanner = document.getElementById("autoFixDiffBanner");
   const diffSummaryBar = document.getElementById("diffSummaryBar");
   const diffModalBody = document.getElementById("diffModalBody");
+  const applyAutoFixBtn = document.getElementById("applyAutoFixBtn");
 
   // Batch Generate modal refs
   const batchModal = document.getElementById("batchModal");
@@ -732,7 +742,12 @@
       const idx = state.items.findIndex(x => x.id === state.selectedItem.id);
       if (idx >= 0) {
         if (isTemplate) {
-          state.items[idx] = state.selectedItem;
+          state.items[idx] = Object.assign({}, state.items[idx], {
+            name: state.selectedItem.name,
+            description: state.selectedItem.description,
+            categoryId: state.selectedItem.categoryId,
+            updatedAt: state.selectedItem.updatedAt || new Date().toISOString()
+          });
         } else {
           state.items[idx] = Object.assign({}, state.items[idx], {
             title: state.selectedItem.title,
@@ -2838,7 +2853,34 @@
     }
   }
 
-  // Document quality check via POST /api/documents/check
+  function isNonTextOnlyParagraph(p) {
+    if (!p) return false;
+    if ((p.text || "").trim().length > 0 || p.contentControl) return false;
+    const runs = Array.isArray(p.runs) ? p.runs : [];
+    const hasSpecial = runs.some(r => (r.image && r.image.base64Data) || r.mathLatex || r.fieldCode);
+    const hasText = runs.some(r => (r.text || "").trim().length > 0);
+    return hasSpecial && !hasText;
+  }
+
+  function getRenderedPageCount(item) {
+    const rendered = pagesHost.querySelectorAll(".a4-sheet, .a4-page").length;
+    if (rendered > 0) return rendered;
+    const split = splitIntoPages(item);
+    return Math.max(1, split.pages.length);
+  }
+
+  function buildDocumentDtoForCheck(item) {
+    const synced = syncDraftBeforeSave(deepClone(item));
+    return {
+      id: synced.id || "",
+      title: synced.title || synced.name || synced.id || "",
+      metadata: synced.metadata || {},
+      content: synced.content || {},
+      settings: synced.settings || {}
+    };
+  }
+
+  // Document quality & GOST check via POST /api/documents/check
   async function runQualityCheck() {
     const item = getActiveItem();
     if (!item) return;
@@ -2850,17 +2892,24 @@
     if (Array.isArray(content.blocks) && content.blocks.length > 0) {
       for (const blk of content.blocks) {
         if (blk?.type === "paragraph" && blk.paragraph) {
-          paragraphs.push(blk.paragraph.text || "");
+          if (!isNonTextOnlyParagraph(blk.paragraph)) {
+            paragraphs.push(blk.paragraph.text || "");
+          }
         } else if (blk?.type === "table") {
           tableCount++;
         }
       }
     } else {
       for (const p of content.paragraphs || []) {
-        paragraphs.push(p.text || "");
+        if (!isNonTextOnlyParagraph(p)) {
+          paragraphs.push(p.text || "");
+        }
       }
       tableCount = Array.isArray(content.tables) ? content.tables.length : 0;
     }
+
+    const pageCount = getRenderedPageCount(item);
+    const docDto = buildDocumentDtoForCheck(item);
 
     runCheckBtn.disabled = true;
     runCheckBtn.textContent = "Проверка...";
@@ -2873,7 +2922,9 @@
           documentId: item.id,
           text: paragraphs.join("\n"),
           paragraphs,
-          tableCount
+          tableCount,
+          pageCount,
+          document: docDto
         })
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -2889,43 +2940,107 @@
     }
   }
 
+  const CHECK_CATEGORY_META = {
+    PageLimit: { label: "Объём", cls: "cat-pagelimit" },
+    Structure: { label: "ГОСТ-структура", cls: "cat-structure" },
+    Introduction: { label: "Введение", cls: "cat-intro" },
+    Quality: { label: "Качество", cls: "cat-quality" },
+    Pii: { label: "ПДн", cls: "cat-pii" }
+  };
+
   function renderCheckResults(res) {
+    if (!res) return;
     checkResultsBox.innerHTML = "";
     checkResultsBox.classList.remove("hidden");
 
     const issues = Array.isArray(res.issues) ? res.issues : [];
+    const detailed = Array.isArray(res.detailedIssues) ? res.detailedIssues : [];
+    const missingSections = Array.isArray(res.missingRequiredSections) ? res.missingRequiredSections : [];
+    const pageCount = res.pageCount ?? 1;
+    const pageExceeded = Boolean(res.pageCountExceeded || pageCount > 30);
+
     const summary = document.createElement("div");
     summary.className = "check-summary " + (issues.length === 0 ? "ok" : "warn");
     summary.textContent = issues.length === 0
-      ? "Замечаний не найдено."
+      ? "Замечаний не найдено. Документ соответствует проверкам."
       : `Обнаружено замечаний: ${issues.length}`;
     checkResultsBox.appendChild(summary);
 
     const metrics = document.createElement("div");
     metrics.className = "check-metrics";
-    const metricPairs = [
-      [res.wordCount ?? 0, "Слов"],
-      [res.characterCount ?? 0, "Символов"],
-      [res.paragraphCount ?? 0, "Абзацев"],
-      [res.emptyParagraphCount ?? 0, "Пустых абз."],
-      [res.tableCount ?? 0, "Таблиц"]
+    const metricItems = [
+      { val: res.wordCount ?? 0, lbl: "Слова", cls: "" },
+      { val: res.paragraphCount ?? 0, lbl: "Абзацы", cls: "" },
+      { val: pageExceeded ? `${pageCount} (>30)` : String(pageCount), lbl: "Страницы", cls: pageExceeded ? "check-metric-danger" : "" },
+      { val: issues.length, lbl: "Замечания", cls: issues.length > 0 ? "check-metric-warn" : "" },
+      { val: res.emptyParagraphCount ?? 0, lbl: "Пустых абз.", cls: "" },
+      { val: res.tableCount ?? 0, lbl: "Таблиц", cls: "" }
     ];
-    for (const [val, lbl] of metricPairs) {
+    for (const item of metricItems) {
       const m = document.createElement("div");
-      m.className = "check-metric";
+      m.className = "check-metric" + (item.cls ? ` ${item.cls}` : "");
       const v = document.createElement("div");
       v.className = "check-metric-val";
-      v.textContent = String(val);
+      v.textContent = String(item.val);
       const l = document.createElement("div");
       l.className = "check-metric-lbl";
-      l.textContent = lbl;
+      l.textContent = item.lbl;
       m.appendChild(v);
       m.appendChild(l);
       metrics.appendChild(m);
     }
     checkResultsBox.appendChild(metrics);
 
-    if (issues.length > 0) {
+    if (missingSections.length > 0) {
+      const gostBox = document.createElement("div");
+      gostBox.className = "check-gost-missing";
+      const title = document.createElement("div");
+      title.className = "check-gost-missing-title";
+      title.textContent = "Структура ГОСТ — отсутствуют обязательные разделы:";
+      gostBox.appendChild(title);
+
+      const ul = document.createElement("ul");
+      for (const sec of missingSections) {
+        const li = document.createElement("li");
+        li.textContent = sec;
+        ul.appendChild(li);
+      }
+      gostBox.appendChild(ul);
+      checkResultsBox.appendChild(gostBox);
+    }
+
+    if (detailed.length > 0) {
+      const ul = document.createElement("ul");
+      ul.className = "check-issues-detailed";
+      for (const item of detailed) {
+        const li = document.createElement("li");
+        li.className = "check-issue-item";
+
+        const badgesRow = document.createElement("div");
+        badgesRow.className = "check-issue-badges";
+
+        const meta = CHECK_CATEGORY_META[item.category] || CHECK_CATEGORY_META.Quality;
+        const catBadge = document.createElement("span");
+        catBadge.className = `issue-cat-badge ${meta.cls}`;
+        catBadge.textContent = meta.label;
+        badgesRow.appendChild(catBadge);
+
+        if (item.canAutoFix) {
+          const afTag = document.createElement("span");
+          afTag.className = "issue-autofix-tag";
+          afTag.textContent = "автоисправление";
+          badgesRow.appendChild(afTag);
+        }
+
+        const msgDiv = document.createElement("div");
+        msgDiv.textContent = item.message || "";
+
+        li.appendChild(badgesRow);
+        li.appendChild(msgDiv);
+        ul.appendChild(li);
+      }
+      checkResultsBox.appendChild(ul);
+    } else if (issues.length > 0) {
       const ul = document.createElement("ul");
       ul.className = "check-issues";
       for (const issue of issues) {
@@ -2934,6 +3049,209 @@
         ul.appendChild(li);
       }
       checkResultsBox.appendChild(ul);
+    }
+  }
+
+  function readAutoFixOptions(item) {
+    return {
+      fixWhitespaceAndEmptyParagraphs: Boolean(afFixWhitespaceInput?.checked),
+      fixIntroductionFormatting: Boolean(afFixIntroInput?.checked),
+      addMissingRequiredSections: Boolean(afAddSectionsInput?.checked),
+      anonymizePii: Boolean(afAnonymizePiiInput?.checked),
+      pageCount: getRenderedPageCount(item)
+    };
+  }
+
+  async function runAutoFixPreview() {
+    const item = getActiveItem();
+    if (!item) return;
+
+    const options = readAutoFixOptions(item);
+    const isTemplate = state.mode === "templates";
+    const usePreviewEndpoint = isTemplate || (state.isEditing && state.isDirty) || state.ccDirty;
+
+    runAutoFixPreviewBtn.disabled = true;
+    runAutoFixPreviewBtn.textContent = "Анализ и исправление...";
+
+    try {
+      const url = usePreviewEndpoint
+        ? "/api/documents/auto-fix-preview"
+        : `/api/documents/${encodeURIComponent(item.id)}/auto-fix`;
+
+      const body = Object.assign({ apply: false }, options);
+      if (usePreviewEndpoint) {
+        body.document = buildDocumentDtoForCheck(item);
+      }
+
+      const resp = await apiFetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+
+      const text = await resp.text();
+      let payload = null;
+      try { payload = text ? JSON.parse(text) : null; } catch { /* non-json */ }
+
+      if (!resp.ok) {
+        throw new Error(payload?.error || `HTTP ${resp.status}`);
+      }
+
+      if (payload?.beforeCheck) {
+        renderCheckResults(payload.beforeCheck);
+      }
+
+      const appliedFixes = Array.isArray(payload?.appliedFixes) ? payload.appliedFixes : [];
+      if (appliedFixes.length === 0) {
+        showToast("Автоисправляемых проблем не найдено.");
+        return;
+      }
+
+      openAutoFixDiffModal(payload, options, usePreviewEndpoint);
+    } catch (err) {
+      if (err.message !== "Unauthorized") {
+        showToast(`Ошибка автоисправления: ${err.message}`, true);
+      }
+    } finally {
+      runAutoFixPreviewBtn.disabled = false;
+      runAutoFixPreviewBtn.textContent = "Исправить и сравнить (До / После)";
+    }
+  }
+
+  function openAutoFixDiffModal(result, options, isDraftOrTemplate) {
+    const item = getActiveItem();
+    if (!item) return;
+
+    state.diffMode = "beforeAfter";
+    state.autoFixPreview = { result, options, isDraftOrTemplate };
+    state.diffData = result.diff || null;
+
+    diffSelectors.classList.add("hidden");
+    diffOnlyChangesInput.checked = false;
+    diffModalTitle.textContent = "Автоисправление: сравнение До и После";
+    diffModalSubtitle.textContent = `${item.title || item.name || item.id} (${item.id})`;
+
+    const beforeIssues = Array.isArray(result.beforeCheck?.issues) ? result.beforeCheck.issues.length : 0;
+    const afterIssues = Array.isArray(result.afterCheck?.issues) ? result.afterCheck.issues.length : 0;
+    const fixes = Array.isArray(result.appliedFixes) ? result.appliedFixes : [];
+
+    autoFixDiffBanner.innerHTML = "";
+    const topRow = document.createElement("div");
+    topRow.className = "autofix-diff-top";
+
+    const pill = document.createElement("span");
+    pill.className = "autofix-delta-pill" + (afterIssues >= beforeIssues ? " neutral" : "");
+    pill.textContent = `Замечаний: было ${beforeIssues} → стало ${afterIssues}`;
+    topRow.appendChild(pill);
+    autoFixDiffBanner.appendChild(topRow);
+
+    if (fixes.length > 0) {
+      const ul = document.createElement("ul");
+      ul.className = "autofix-fixes-list";
+      for (const f of fixes) {
+        const li = document.createElement("li");
+        li.textContent = f;
+        ul.appendChild(li);
+      }
+      autoFixDiffBanner.appendChild(ul);
+    }
+    autoFixDiffBanner.classList.remove("hidden");
+
+    applyAutoFixBtn.classList.remove("hidden");
+    applyAutoFixBtn.disabled = false;
+    applyAutoFixBtn.textContent = isDraftOrTemplate
+      ? "Применить исправления в черновик"
+      : "Применить исправления (сохранить новую версию)";
+
+    diffModal.classList.remove("hidden");
+    renderDiffContent();
+  }
+
+  async function applyAutoFixFromModal() {
+    const preview = state.autoFixPreview;
+    if (!preview || !state.selectedItem) return;
+
+    if (preview.isDraftOrTemplate) {
+      const fixedDoc = preview.result?.fixedDocument;
+      if (!fixedDoc) return;
+
+      if (!state.isEditing) {
+        state.draft = deepClone(getActiveItem());
+        state.ccDraft = null;
+        state.isEditing = true;
+        state.viewMode = "visual";
+      }
+
+      state.draft.content = deepClone(fixedDoc.content || {});
+      if (fixedDoc.settings) {
+        state.draft.settings = deepClone(fixedDoc.settings);
+      }
+      state.isDirty = true;
+      state.ccDirty = false;
+      state.jsonDirty = true;
+
+      const afterCheck = preview.result?.afterCheck;
+      closeDiffModal();
+      renderSelectedItem();
+      if (afterCheck) renderCheckResults(afterCheck);
+      showToast("Исправления применены к черновику. Нажмите «Сохранить», чтобы записать в БД.");
+      return;
+    }
+
+    const docId = state.selectedItem.id;
+    applyAutoFixBtn.disabled = true;
+    applyAutoFixBtn.textContent = "Сохранение новой версии...";
+
+    try {
+      const body = Object.assign({ apply: true }, preview.options);
+      const resp = await apiFetch(`/api/documents/${encodeURIComponent(docId)}/auto-fix`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+
+      const text = await resp.text();
+      let payload = null;
+      try { payload = text ? JSON.parse(text) : null; } catch { /* non-json */ }
+
+      if (!resp.ok) {
+        throw new Error(payload?.error || `HTTP ${resp.status}`);
+      }
+
+      if (payload?.fixedDocument) {
+        state.selectedItem = payload.fixedDocument;
+      }
+      exitEditModeState();
+
+      const idx = state.items.findIndex(x => x.id === state.selectedItem.id);
+      if (idx >= 0) {
+        state.items[idx] = Object.assign({}, state.items[idx], {
+          title: state.selectedItem.title,
+          version: payload?.newVersion || state.selectedItem.metadata?.version || state.items[idx].version,
+          updatedAt: new Date().toISOString()
+        });
+      }
+
+      const afterCheck = payload?.afterCheck;
+      const newVer = payload?.newVersion || state.selectedItem.metadata?.version;
+      closeDiffModal();
+      renderList();
+      renderSelectedItem();
+      if (afterCheck) renderCheckResults(afterCheck);
+      await loadHistoryAndComments(state.selectedItem.id);
+
+      showToast(
+        payload?.applied
+          ? `Автоисправления сохранены в БД (новая версия v${newVer}).`
+          : "Изменений для сохранения не обнаружено."
+      );
+    } catch (err) {
+      if (err.message !== "Unauthorized") {
+        showToast(`Не удалось применить автоисправления: ${err.message}`, true);
+      }
+    } finally {
+      applyAutoFixBtn.disabled = false;
+      applyAutoFixBtn.textContent = "Применить исправления (сохранить новую версию)";
     }
   }
 
@@ -3006,6 +3324,13 @@
   function openDiffModal(fromVersion, toVersion) {
     if (!state.selectedItem || state.mode !== "documents") return;
 
+    state.diffMode = "versions";
+    state.autoFixPreview = null;
+    diffSelectors.classList.remove("hidden");
+    autoFixDiffBanner.classList.add("hidden");
+    autoFixDiffBanner.innerHTML = "";
+    applyAutoFixBtn.classList.add("hidden");
+
     const sortedAsc = [...state.versions]
       .map(v => v.versionNumber)
       .sort((a, b) => a - b);
@@ -3037,6 +3362,7 @@
   function closeDiffModal() {
     diffModal.classList.add("hidden");
     state.diffData = null;
+    state.autoFixPreview = null;
   }
 
   async function loadAndRenderDiff(fromVersion, toVersion) {
@@ -4094,6 +4420,7 @@
   });
 
   runCheckBtn.addEventListener("click", runQualityCheck);
+  runAutoFixPreviewBtn.addEventListener("click", runAutoFixPreview);
 
   commentForm.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -4392,6 +4719,7 @@
   // Diff modal listeners
   closeDiffModalBtn.addEventListener("click", closeDiffModal);
   closeDiffFooterBtn.addEventListener("click", closeDiffModal);
+  applyAutoFixBtn.addEventListener("click", applyAutoFixFromModal);
   diffModal.querySelector(".modal-backdrop").addEventListener("click", closeDiffModal);
   diffReloadBtn.addEventListener("click", () => {
     const v1 = Number(diffFromSelect.value);

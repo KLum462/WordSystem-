@@ -40,6 +40,7 @@ namespace WordServer.Api.Controllers
         public async Task<IActionResult> GetUsers()
         {
             var users = await _db.Users
+                .AsNoTracking()
                 .OrderBy(u => u.Id)
                 .Select(u => new
                 {
@@ -124,7 +125,14 @@ namespace WordServer.Api.Controllers
             };
 
             _db.Users.Add(user);
-            await _db.SaveChangesAsync();
+            try
+            {
+                await _db.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                return Conflict(new ErrorResponse { Error = $"User '{username}' or specified API key already exists." });
+            }
 
             // Return plaintext API key ONCE upon creation; DB only stores ApiKeyPrefix + ApiKeyHash
             return CreatedAtAction(nameof(GetUsers), new { id = user.Id }, new
@@ -170,6 +178,7 @@ namespace WordServer.Api.Controllers
         public async Task<IActionResult> GetCategories()
         {
             var categories = await _db.TemplateCategories
+                .AsNoTracking()
                 .OrderBy(c => c.Name)
                 .ToListAsync();
 
@@ -199,7 +208,14 @@ namespace WordServer.Api.Controllers
             };
 
             _db.TemplateCategories.Add(entity);
-            await _db.SaveChangesAsync();
+            try
+            {
+                await _db.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                return Conflict(new ErrorResponse { Error = $"Category '{name}' already exists." });
+            }
 
             return CreatedAtAction(nameof(GetCategories), new { id = entity.Id }, entity);
         }
@@ -207,9 +223,21 @@ namespace WordServer.Api.Controllers
         [HttpGet("versions/{documentId}")]
         public async Task<IActionResult> GetDocumentVersions(string documentId)
         {
+            // Lightweight SQL projection without ContentJson/SettingsJson/MetadataJson payloads
             var versions = await _db.DocumentVersions
+                .AsNoTracking()
                 .Where(v => v.DocumentId == documentId)
                 .OrderByDescending(v => v.VersionNumber)
+                .Select(v => new DocumentVersionSummaryDto
+                {
+                    Id = v.Id,
+                    DocumentId = v.DocumentId,
+                    VersionNumber = v.VersionNumber,
+                    Title = v.Title,
+                    Author = v.Author,
+                    ChangeNotes = v.ChangeNotes,
+                    CreatedAt = v.CreatedAt
+                })
                 .ToListAsync();
 
             return Ok(versions);
@@ -219,6 +247,7 @@ namespace WordServer.Api.Controllers
         public async Task<IActionResult> GetDocumentComments(string documentId)
         {
             var comments = await _db.DocumentComments
+                .AsNoTracking()
                 .Where(c => c.DocumentId == documentId)
                 .OrderByDescending(c => c.CreatedAt)
                 .ToListAsync();
@@ -246,9 +275,9 @@ namespace WordServer.Api.Controllers
                 return BadRequest(new ErrorResponse { Error = $"Comment must not exceed {ValidationRules.MaxCommentLength} characters." });
             }
 
-            bool targetExists = await _db.Documents.AnyAsync(d => d.Id == docId)
-                                || await _db.Templates.AnyAsync(t => t.Id == docId);
-            if (!targetExists)
+            bool isDocument = await _db.Documents.AsNoTracking().AnyAsync(d => d.Id == docId);
+            bool isTemplate = !isDocument && await _db.Templates.AsNoTracking().AnyAsync(t => t.Id == docId);
+            if (!isDocument && !isTemplate)
             {
                 return NotFound(new ErrorResponse { Error = $"Document or template '{docId}' was not found." });
             }
@@ -264,6 +293,7 @@ namespace WordServer.Api.Controllers
             var comment = new DocumentCommentEntity
             {
                 DocumentId = docId,
+                EntityType = isDocument ? "Document" : "Template",
                 Author = author,
                 Comment = trimmedComment,
                 Resolved = false,
@@ -292,18 +322,41 @@ namespace WordServer.Api.Controllers
         }
 
         [HttpGet("history")]
-        public async Task<IActionResult> GetProcessingHistory([FromQuery] int limit = 50, [FromQuery] string? documentId = null)
+        public async Task<IActionResult> GetProcessingHistory(
+            [FromQuery] int limit = 50,
+            [FromQuery] string? documentId = null,
+            [FromQuery] int? page = null,
+            [FromQuery] int? pageSize = null)
         {
-            var query = _db.ProcessingHistory.AsQueryable();
+            var query = _db.ProcessingHistory.AsNoTracking().AsQueryable();
             if (!string.IsNullOrWhiteSpace(documentId))
             {
                 query = query.Where(h => h.DocumentId == documentId);
             }
 
-            var history = await query
+            var totalCount = await query.CountAsync();
+            Response.Headers["X-Total-Count"] = totalCount.ToString();
+
+            var ordered = query
                 .OrderByDescending(h => h.Timestamp)
-                .Take(Math.Clamp(limit, 1, 500))
-                .ToListAsync();
+                .ThenByDescending(h => h.Id);
+
+            List<ProcessingHistoryEntity> history;
+            if (page.HasValue || pageSize.HasValue)
+            {
+                var effectivePage = Math.Max(1, page ?? 1);
+                var effectivePageSize = Math.Clamp(pageSize ?? limit, 1, 500);
+                history = await ordered
+                    .Skip((effectivePage - 1) * effectivePageSize)
+                    .Take(effectivePageSize)
+                    .ToListAsync();
+            }
+            else
+            {
+                history = await ordered
+                    .Take(Math.Clamp(limit, 1, 500))
+                    .ToListAsync();
+            }
 
             return Ok(history);
         }
@@ -312,6 +365,7 @@ namespace WordServer.Api.Controllers
         public async Task<IActionResult> GetSettings()
         {
             var settings = await _db.Settings
+                .AsNoTracking()
                 .OrderBy(s => s.Key)
                 .ToListAsync();
 

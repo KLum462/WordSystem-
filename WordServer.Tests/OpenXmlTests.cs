@@ -6,7 +6,9 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using WordClient.Core.Models;
 using WordClient.Core.Services;
 using Xunit;
@@ -16,11 +18,331 @@ namespace WordServer.Tests
 {
     public class OpenXmlTests : IClassFixture<CustomWebApplicationFactory>
     {
+        private static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        private static readonly XNamespace M = "http://schemas.openxmlformats.org/officeDocument/2006/math";
         private readonly HttpClient _client;
 
         public OpenXmlTests(CustomWebApplicationFactory factory)
         {
             _client = factory.CreateClient();
+        }
+
+        private static DocumentDto RoundTrip(DocumentDto input, Action<ZipArchive>? inspect = null)
+        {
+            var bytes = OpenXmlDocumentExporter.ExportToBytes(input);
+            if (inspect != null)
+            {
+                using var package = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
+                inspect(package);
+            }
+            using var stream = new MemoryStream(bytes);
+            return OpenXmlTemplateExtractor.ExtractDocumentFromStream(stream, "roundtrip.docx", input.Id);
+        }
+
+        private static XDocument ReadXml(ZipArchive package, string path = "word/document.xml")
+        {
+            var entry = package.GetEntry(path);
+            Assert.NotNull(entry);
+            using var stream = entry.Open();
+            return XDocument.Load(stream);
+        }
+
+        [Fact]
+        public void RoundTrip_MergesAcrossGridColumns_WithoutMovingOrDuplicatingCells()
+        {
+            static TableCellDto Cell(string text, int rows = 1, int columns = 1) => new()
+            {
+                RowSpan = rows, ColSpan = columns, Paragraphs = { new ParagraphDto { Text = text } }
+            };
+            var doc = new DocumentDto();
+            doc.Content.Tables.Add(new TableDto
+            {
+                StructuredRows = new()
+                {
+                    new() { Cells = { Cell("Left"), Cell("Center", 2, 2), Cell("Right", 3) } },
+                    new() { Cells = { Cell("Below") } },
+                    new() { Cells = { Cell("Bottom", 1, 3) } }
+                }
+            });
+
+            var result = RoundTrip(doc, package =>
+            {
+                var table = Assert.Single(ReadXml(package).Descendants(W + "tbl"));
+                Assert.Equal(4, table.Descendants(W + "gridCol").Count());
+                var rows = table.Elements(W + "tr").Select(r => r.Elements(W + "tc").ToArray()).ToArray();
+                Assert.Equal(new[] { 3, 3, 2 }, rows.Select(r => r.Length));
+                var origin = rows[0][1].Element(W + "tcPr")!;
+                Assert.Equal("restart", (string?)origin.Element(W + "vMerge")?.Attribute(W + "val"));
+                var continuation = rows[1][1].Element(W + "tcPr")!;
+                Assert.Equal("2", (string?)continuation.Element(W + "gridSpan")?.Attribute(W + "val"));
+                Assert.Empty(Assert.Single(continuation.Elements(W + "vMerge")).Attributes());
+                Assert.Empty(Assert.Single(rows[1][1].Elements(W + "p")).Elements());
+                Assert.Single(rows[2][1].Descendants(W + "vMerge"));
+            });
+
+            var rows = Assert.Single(result.Content.Tables).StructuredRows!;
+            Assert.Equal(2, rows[0].Cells[1].RowSpan);
+            Assert.Equal(2, rows[0].Cells[1].ColSpan);
+            Assert.Equal("Center", Assert.Single(rows[0].Cells[1].Paragraphs).Text);
+            Assert.Equal(3, rows[0].Cells[2].RowSpan);
+            Assert.Equal("Below", Assert.Single(Assert.Single(rows[1].Cells).Paragraphs).Text);
+            Assert.Equal(3, Assert.Single(rows[2].Cells).ColSpan);
+        }
+
+        [Fact]
+        public void RoundTrip_NumberingSharesLevelsBetweenStylesAndParagraphs_AndKeepsListsSeparate()
+        {
+            var first = new ParagraphListDto { ListKey = "chapters", Level = 0, NumberFormat = "decimal", LevelText = "%1." };
+            var second = new ParagraphListDto { ListKey = "chapters", Level = 1, NumberFormat = "lowerLetter", LevelText = "%1.%2)" };
+            var bullet = new ParagraphListDto { ListKey = "num-48", Level = 0, NumberFormat = "bullet", LevelText = "–" };
+            var doc = new DocumentDto();
+            doc.Settings.Styles = new() { new() { Id = "Sub", Name = "Подраздел", ListNumbering = second } };
+            doc.Content.Paragraphs.AddRange(new ParagraphDto[]
+            {
+                new() { Text = "A", ListNumbering = first },
+                new() { Text = "B", Style = "Подраздел" },
+                new() { Text = "C", ListNumbering = second },
+                new() { Text = "D", ListNumbering = bullet }
+            });
+            var result = RoundTrip(doc, package =>
+            {
+                Assert.Contains(ReadXml(package, "[Content_Types].xml").Root!.Elements(),
+                    e => (string?)e.Attribute("PartName") == "/word/numbering.xml"
+                        && (string?)e.Attribute("ContentType") == "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
+                Assert.Contains(ReadXml(package, "word/_rels/document.xml.rels").Root!.Elements(),
+                    e => (string?)e.Attribute("Target") == "numbering.xml"
+                        && (string?)e.Attribute("Type") == "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering");
+                var numbering = ReadXml(package, "word/numbering.xml");
+                Assert.Equal(2, numbering.Descendants(W + "num").Count());
+                var levels = numbering.Descendants(W + "lvl").ToArray();
+                Assert.Equal(3, levels.Length);
+                Assert.Equal("Sub", (string?)Assert.Single(levels.Where(l => (int?)l.Attribute(W + "ilvl") == 1))
+                    .Element(W + "pStyle")?.Attribute(W + "val"));
+                var references = ReadXml(package).Descendants(W + "numPr").ToArray();
+                Assert.Equal(new[] { "0", "1", "0" }, references.Select(n => (string?)n.Element(W + "ilvl")?.Attribute(W + "val")));
+                var styleRef = Assert.Single(ReadXml(package, "word/styles.xml").Descendants(W + "numPr"));
+                Assert.True(XNode.DeepEquals(references[1], styleRef));
+                Assert.True(XNode.DeepEquals(references[0].Element(W + "numId"), references[1].Element(W + "numId")));
+            });
+
+            var expected = new[] { first, second, second, bullet };
+            Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(result.Content.Paragraphs.Select(p => p.ListNumbering)));
+            var style = Assert.Single(result.Settings.Styles!, s => s.Id == "Sub");
+            Assert.Equal(JsonSerializer.Serialize(second), JsonSerializer.Serialize(style.ListNumbering));
+        }
+
+        [Fact]
+        public void RoundTrip_StyleInheritanceHangingIndentsAndExplicitRunResets()
+        {
+            var child = new StyleDefinitionDto
+            {
+                Id = "Heading1", Name = "Heading 1", BasedOn = "Базовый стиль", OutlineLevel = 1,
+                FontName = "Arial", FontSize = 13.5, Bold = true, Italic = true, Underline = true, AllCaps = true,
+                ColorHex = "A12B3C", Alignment = "Justify", FirstLineIndentPt = -18, LeftIndentPt = 36, RightIndentPt = 9,
+                SpaceBeforePt = 6, SpaceAfterPt = 12, LineSpacingMultiple = 1.5,
+                PageBreakBefore = true, KeepWithNext = true, KeepLinesTogether = true
+            };
+            var doc = new DocumentDto();
+            doc.Settings.Styles = new() { child, new() { Id = "Base", Name = "Базовый стиль", FontSize = 11 } };
+            doc.Content.Paragraphs.Add(new ParagraphDto
+            {
+                Style = child.Name, FirstLineIndentPt = -18, KeepWithNext = false,
+                Runs = new() { new() { Text = "Текст", Bold = false, Italic = false, LetterSpacingPt = 1.25 } }
+            });
+            var result = RoundTrip(doc, package =>
+            {
+                var style = Assert.Single(ReadXml(package, "word/styles.xml").Descendants(W + "style"),
+                    s => (string?)s.Attribute(W + "styleId") == "Heading1");
+                Assert.Equal("Base", (string?)style.Element(W + "basedOn")?.Attribute(W + "val"));
+                var p = Assert.Single(ReadXml(package).Descendants(W + "p"));
+                foreach (var element in new[] { p, style })
+                {
+                    var ind = Assert.Single(element.Descendants(W + "ind"));
+                    Assert.Null(ind.Attribute(W + "firstLine"));
+                    Assert.Equal("360", (string?)ind.Attribute(W + "hanging"));
+                }
+                var rPr = Assert.Single(p.Descendants(W + "rPr"));
+                Assert.Equal("0", (string?)rPr.Element(W + "b")?.Attribute(W + "val"));
+                Assert.Equal("0", (string?)rPr.Element(W + "i")?.Attribute(W + "val"));
+                Assert.Equal("25", (string?)rPr.Element(W + "spacing")?.Attribute(W + "val"));
+            });
+            var restored = Assert.Single(result.Settings.Styles!, s => s.Id == child.Id);
+            Assert.Equal(JsonSerializer.Serialize(child), JsonSerializer.Serialize(restored));
+            Assert.Contains(result.Settings.Styles!, s => s.Name == child.BasedOn);
+            var paragraph = Assert.Single(result.Content.Paragraphs);
+            Assert.Equal(-18, paragraph.FirstLineIndentPt);
+            Assert.False(paragraph.KeepWithNext);
+            Assert.Equal(1.5, paragraph.LineSpacingMultiple);
+            var run = Assert.Single(paragraph.Runs!);
+            Assert.False(run.Bold);
+            Assert.False(run.Italic);
+            Assert.Equal(1.25, run.LetterSpacingPt);
+        }
+
+        [Fact]
+        public void RoundTrip_MathIsStructuredAndTakesPriorityOverCachedText()
+        {
+            const string latex = @"\frac{x_i^2+\sqrt{a_{n+1}}}{\sqrt[3]{y^3}}";
+            var doc = new DocumentDto();
+            doc.Content.Paragraphs.Add(new ParagraphDto
+            {
+                Runs = new()
+                {
+                    new() { Text = "cached", MathLatex = latex, MathDisplay = true },
+                    new() { MathLatex = @"\max\left(\sin(x),\cos{y},\log_{2}{z}\right)" },
+                    new() { MathLatex = @"\sum_{i=1}^{n} x_i+\int_0^1 t^2+\prod^{m}_{j=1} y_j" },
+                    new() { MathLatex = @"\begin{pmatrix}a & b \\ \frac{1}{2} & \sqrt{x}\end{pmatrix}" }
+                }
+            });
+            var result = RoundTrip(doc, package =>
+            {
+                var xml = ReadXml(package);
+                var equations = xml.Descendants(M + "oMath").ToArray();
+                Assert.Equal(4, equations.Length);
+                Assert.DoesNotContain("cached", xml.Root!.Value);
+                Assert.DoesNotContain(@"\frac", xml.Root.Value);
+                var fraction = Assert.Single(equations[0].Elements(M + "f"));
+                var numerator = fraction.Element(M + "num")!;
+                Assert.Single(numerator.Elements(M + "sSubSup"));
+                Assert.Single(numerator.Element(M + "rad")!.Descendants(M + "sSub"));
+                var root = fraction.Element(M + "den")!.Element(M + "rad")!;
+                Assert.Equal("3", root.Element(M + "deg")?.Value);
+                Assert.Single(root.Descendants(M + "sSup"));
+                var outer = Assert.Single(equations[1].Elements(M + "func"));
+                Assert.Equal("max", outer.Element(M + "fName")?.Value);
+                var args = Assert.Single(outer.Element(M + "e")!.Elements(M + "d"));
+                var functions = args.Descendants(M + "func").ToArray();
+                Assert.Equal(3, functions.Length);
+                Assert.Equal("x", functions[0].Element(M + "e")?.Element(M + "d")?.Value);
+                var nary = equations[2].Elements(M + "nary").ToArray();
+                Assert.Equal(new[] { "∑", "∫", "∏" },
+                    nary.Select(n => (string?)n.Element(M + "naryPr")?.Element(M + "chr")?.Attribute(M + "val")));
+                Assert.Equal("j=1", nary[2].Element(M + "sub")?.Value);
+                Assert.Equal("m", nary[2].Element(M + "sup")?.Value);
+                var matrix = Assert.Single(equations[3].Descendants(M + "m"));
+                Assert.Equal(2, matrix.Elements(M + "mr").Count());
+                Assert.All(matrix.Elements(M + "mr"), row => Assert.Equal(2, row.Elements(M + "e").Count()));
+            });
+            var runs = Assert.Single(result.Content.Paragraphs).Runs!;
+            Assert.True(runs[0].MathDisplay);
+            Assert.Equal(@"\frac{x_{i}^{2}+\sqrt{a_{n+1}}}{\sqrt[3]{y^{3}}}", runs[0].MathLatex);
+            Assert.Contains(@"\log_{2}", runs[1].MathLatex);
+            Assert.Contains(@"\sum_{i=1}^{n} x_{i}", runs[2].MathLatex);
+            Assert.Equal(doc.Content.Paragraphs[0].Runs![3].MathLatex, runs[3].MathLatex);
+        }
+
+        [Fact]
+        public void RoundTrip_DeduplicatesMediaAcrossParts_SkipsCorruptImages_AndKeepsGostPreferences()
+        {
+            const string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN90AAAAASUVORK5CYII=";
+            static TextRunDto Logo(string data, double width) => new()
+            {
+                Image = new EmbeddedImageDto { Base64Data = data, ContentType = "image/png", WidthPt = width }
+            };
+            var doc = new DocumentDto();
+            doc.Content.Paragraphs.Add(new ParagraphDto
+            {
+                Runs = new()
+                {
+                    Logo(png, 25), new() { Text = "kept", Image = new() { Base64Data = "broken!" } }, Logo("\n" + png, 50)
+                }
+            });
+            doc.Settings.HeadersFooters = new HeadersFootersDto
+            {
+                Header = new() { Blocks = { new() { Paragraph = new() { Runs = new() { Logo(png, 75) } } } } }
+            };
+            doc.Settings.StructureConfig = new TemplateStructureConfigDto
+            {
+                Partitions = { new() { Name = "Предисловие", IsRequired = true } },
+                PictureNumberingMode = 0, TableNumberingMode = 1, FormulaNumberingMode = 2
+            };
+            var result = RoundTrip(doc, package =>
+            {
+                var media = Assert.Single(package.Entries.Where(e => e.FullName.StartsWith("word/media/", StringComparison.Ordinal)));
+                foreach (var part in new[] { "document", "header1" })
+                {
+                    var rels = ReadXml(package, $"word/_rels/{part}.xml.rels");
+                    var imageRel = Assert.Single(rels.Root!.Elements(), e => ((string?)e.Attribute("Type"))!.EndsWith("/image", StringComparison.Ordinal));
+                    Assert.Equal(media.FullName, "word/" + (string?)imageRel.Attribute("Target"));
+                }
+                Assert.Equal(2, ReadXml(package).Descendants(W + "drawing").Count());
+                using var configStream = package.GetEntry("word/udata/data.json")!.Open();
+                using var config = JsonDocument.Parse(configStream);
+                Assert.Equal("Предисловие", config.RootElement.GetProperty("Structure").GetProperty("Partitions")[0].GetProperty("Name").GetString());
+                Assert.Equal(2, config.RootElement.GetProperty("DefaultPreferences").GetProperty("FormulaNumberingMode").GetInt32());
+            });
+            var paragraph = Assert.Single(result.Content.Paragraphs);
+            Assert.Equal("kept", paragraph.Text);
+            var images = paragraph.Runs!.Where(r => r.Image != null).Select(r => r.Image!).ToArray();
+            Assert.Equal(new double?[] { 25, 50 }, images.Select(i => i.WidthPt));
+            Assert.All(images, img => Assert.Equal(png, img.Base64Data));
+            var header = Assert.Single(result.Settings.HeadersFooters!.Header!.Blocks);
+            Assert.Equal(75, Assert.Single(header.Paragraph!.Runs!).Image?.WidthPt);
+            Assert.Equal(JsonSerializer.Serialize(doc.Settings.StructureConfig), JsonSerializer.Serialize(result.Settings.StructureConfig));
+
+            doc.Settings.StructureConfig = new TemplateStructureConfigDto { FormulaNumberingMode = 0 };
+            Assert.Equal(0, RoundTrip(doc).Settings.StructureConfig?.FormulaNumberingMode);
+        }
+
+        [Theory]
+        [InlineData("emf", "image/x-emf", "../media/")]
+        [InlineData("wmf", "image/x-wmf", "/word/tmp/../media/")]
+        [InlineData("tif", "image/tiff", "../../word/./media/")]
+        [InlineData("tiff", "image/tiff", @"..\media\")]
+        public void RoundTrip_ResolvesRelativeImageTargetsAndPreservesContentType(string extension, string mime, string target)
+        {
+            var flatOpc = $$"""
+                <pkg:package xmlns:pkg="http://schemas.microsoft.com/office/2006/xmlPackage">
+                  <pkg:part pkg:name="/word/document.xml"><pkg:xmlData>
+                    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                        xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                        xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                      <w:body><w:p><w:r><w:drawing><a:blip r:embed="img"/></w:drawing></w:r></w:p></w:body>
+                    </w:document>
+                  </pkg:xmlData></pkg:part>
+                  <pkg:part pkg:name="/word/_rels/document.xml.rels"><pkg:xmlData>
+                    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                      <Relationship Id="img" Target="{{target}}image1.{{extension}}"/>
+                    </Relationships>
+                  </pkg:xmlData></pkg:part>
+                  <pkg:part pkg:name="/word/media/image1.{{extension}}"><pkg:binaryData>AQID</pkg:binaryData></pkg:part>
+                </pkg:package>
+                """;
+            var doc = OpenXmlTemplateExtractor.ExtractDocumentFromFlatOpcXml(flatOpc);
+            Assert.Equal(mime, Assert.Single(Assert.Single(doc.Content.Paragraphs).Runs!).Image?.ContentType);
+            var result = RoundTrip(doc, package =>
+                Assert.Contains(ReadXml(package, "[Content_Types].xml").Root!.Elements(), e => (string?)e.Attribute("ContentType") == mime));
+            var image = Assert.Single(Assert.Single(result.Content.Paragraphs).Runs!).Image;
+            Assert.Equal(mime, image?.ContentType);
+            Assert.Equal("AQID", image?.Base64Data);
+        }
+
+        [Fact]
+        public void RoundTrip_RealGostDotx_JsonDocxJson_PreservesCompleteDocument()
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "TestData", "new_GOST_stend.dotx");
+            var source = OpenXmlTemplateExtractor.ExtractDocumentFromFile(path, "gost");
+            var json = JsonSerializer.Serialize(source);
+            var dto = JsonSerializer.Deserialize<DocumentDto>(json)!;
+            var result = RoundTrip(dto, package =>
+            {
+                Assert.Equal(8, ReadXml(package).Descendants(W + "sdt").Count());
+                Assert.Single(ReadXml(package, "word/header1.xml").Descendants(W + "sdt"));
+            });
+
+            Assert.Equal(8, Assert.Single(result.Content.Blocks!, b => b.Type == "toc").Toc!.SampleEntries!.Count);
+            Assert.Equal("3.%1", Assert.Single(result.Settings.Styles!, s => s.Name == "К Список терминов").ListNumbering?.LevelText);
+            var heading = Assert.Single(result.Settings.Styles!, s => s.Name == "К Заголовок 1");
+            Assert.Equal("num-48", heading.ListNumbering?.ListKey);
+            Assert.Equal(35.45, heading.LeftIndentPt);
+            var bibliography = Assert.Single(result.Settings.Styles!, s => s.Name == "К Список литературы");
+            Assert.Equal(-35.45, bibliography.FirstLineIndentPt);
+            Assert.Equal(42.55, bibliography.LeftIndentPt);
+            Assert.Equal(5, result.Settings.StructureConfig!.Partitions.Count);
+            // TemplateSource records the current input filename, not document formatting.
+            Assert.Equal("roundtrip.docx", result.Metadata.TemplateSource);
+            result.Metadata.TemplateSource = source.Metadata.TemplateSource;
+            Assert.Equal(json, JsonSerializer.Serialize(result));
         }
 
         [Fact]

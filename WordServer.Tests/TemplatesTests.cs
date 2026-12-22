@@ -551,8 +551,9 @@ namespace WordServer.Tests
 
                 // DB contains the template and search works, while disk contains ZERO .json files
                 var found = await svc.GetAllAsync(search: "строго в БД");
-                Assert.Single(found);
-                Assert.Equal("tpl-db-only", found[0].Id);
+                Assert.Single(found.Items);
+                Assert.Equal(1, found.TotalCount);
+                Assert.Equal("tpl-db-only", found.Items[0].Id);
                 Assert.Empty(Directory.GetFiles(tempDir, "*.json", SearchOption.AllDirectories));
             }
             finally
@@ -719,6 +720,101 @@ namespace WordServer.Tests
                 Encoding.UTF8,
                 "application/json");
             Assert.Equal(HttpStatusCode.NotFound, (await _client.SendAsync(missingTplReq)).StatusCode);
+        }
+
+        [Fact]
+        public async Task TemplatesList_ReturnsLightweightSummaryWithPaginationAndSqlSearchWithoutJsonKeys()
+        {
+            // 1. Paginated GET /api/templates returns lightweight summary (no content/base64Data) and X-Total-Count header
+            var pageReq = new HttpRequestMessage(HttpMethod.Get, "/api/templates?page=1&pageSize=1");
+            pageReq.Headers.Add("X-API-Key", ValidApiKey);
+            var pageResp = await _client.SendAsync(pageReq);
+            Assert.Equal(HttpStatusCode.OK, pageResp.StatusCode);
+            Assert.True(pageResp.Headers.TryGetValues("X-Total-Count", out var totalVals));
+            Assert.True(int.Parse(totalVals!.First()) >= 2);
+
+            var rawListJson = await pageResp.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("\"base64Data\"", rawListJson, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("\"paragraphs\"", rawListJson, StringComparison.OrdinalIgnoreCase);
+
+            var pageItems = JsonSerializer.Deserialize<List<TemplateSummaryDto>>(rawListJson, JsonOptions);
+            Assert.NotNull(pageItems);
+            Assert.Single(pageItems!);
+
+            // 2. Searching for JSON structural keys ("fontSize", "base64Data", "structuredRows") must NOT match templates
+            foreach (var jsonKey in new[] { "fontSize", "base64Data", "structuredRows" })
+            {
+                var jsonKeySearchReq = new HttpRequestMessage(HttpMethod.Get, $"/api/templates?search={Uri.EscapeDataString(jsonKey)}");
+                jsonKeySearchReq.Headers.Add("X-API-Key", ValidApiKey);
+                var jsonKeySearchResp = await _client.SendAsync(jsonKeySearchReq);
+                Assert.Equal(HttpStatusCode.OK, jsonKeySearchResp.StatusCode);
+                var keyMatches = JsonSerializer.Deserialize<List<TemplateSummaryDto>>(await jsonKeySearchResp.Content.ReadAsStringAsync(), JsonOptions);
+                Assert.NotNull(keyMatches);
+                Assert.Empty(keyMatches!);
+            }
+
+            // 3. tpl-001 has no word "paragraphs" in its text/description, so ?search=paragraphs must NOT match it
+            var paraSearchReq = new HttpRequestMessage(HttpMethod.Get, "/api/templates?search=paragraphs");
+            paraSearchReq.Headers.Add("X-API-Key", ValidApiKey);
+            var paraSearchResp = await _client.SendAsync(paraSearchReq);
+            Assert.Equal(HttpStatusCode.OK, paraSearchResp.StatusCode);
+            var paraMatches = JsonSerializer.Deserialize<List<TemplateSummaryDto>>(await paraSearchResp.Content.ReadAsStringAsync(), JsonOptions);
+            Assert.NotNull(paraMatches);
+            Assert.DoesNotContain(paraMatches!, t => t.Id == "tpl-001");
+        }
+
+        [Fact]
+        public async Task UpdateTemplate_PutWithNullCategoryClearsCategory_AndDbStoresCompactJson()
+        {
+            var catsReq = new HttpRequestMessage(HttpMethod.Get, "/api/management/categories");
+            catsReq.Headers.Add("X-API-Key", ValidApiKey);
+            var cats = JsonSerializer.Deserialize<List<TemplateCategoryDto>>(
+                await (await _client.SendAsync(catsReq)).Content.ReadAsStringAsync(), JsonOptions);
+            Assert.NotNull(cats);
+            Assert.NotEmpty(cats!);
+
+            var tplId = $"tpl-catnull-{Guid.NewGuid():N}".Substring(0, 20);
+            var dto = new TemplateDto
+            {
+                Id = tplId,
+                Name = "Шаблон для сброса категории через PUT",
+                CategoryId = cats![0].Id,
+                Content = new DocumentContentDto
+                {
+                    Paragraphs = new List<ParagraphDto> { new ParagraphDto { Style = "Normal", Text = "Компактный JSON в БД" } }
+                }
+            };
+
+            var postReq = new HttpRequestMessage(HttpMethod.Post, "/api/templates");
+            postReq.Headers.Add("X-API-Key", ValidApiKey);
+            postReq.Content = new StringContent(JsonSerializer.Serialize(dto, JsonOptions), Encoding.UTF8, "application/json");
+            Assert.Equal(HttpStatusCode.Created, (await _client.SendAsync(postReq)).StatusCode);
+
+            // Reset CategoryId to null via PUT
+            dto.CategoryId = null;
+            var putReq = new HttpRequestMessage(HttpMethod.Put, $"/api/templates/{tplId}");
+            putReq.Headers.Add("X-API-Key", ValidApiKey);
+            putReq.Content = new StringContent(JsonSerializer.Serialize(dto, JsonOptions), Encoding.UTF8, "application/json");
+            var putResp = await _client.SendAsync(putReq);
+            Assert.Equal(HttpStatusCode.OK, putResp.StatusCode);
+            var updated = JsonSerializer.Deserialize<TemplateDto>(await putResp.Content.ReadAsStringAsync(), JsonOptions);
+            Assert.NotNull(updated);
+            Assert.Null(updated!.CategoryId);
+
+            // Verify compact JSON (WriteIndented = false) stored in DB column
+            using (var scope = _factory.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var entity = await db.Templates.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tplId);
+                Assert.NotNull(entity);
+                Assert.DoesNotContain("\n  \"", entity!.DocumentStructureJson);
+                Assert.Contains("компактный json в бд", entity.SearchText);
+            }
+
+            // Cleanup
+            var delReq = new HttpRequestMessage(HttpMethod.Delete, $"/api/templates/{tplId}");
+            delReq.Headers.Add("X-API-Key", ValidApiKey);
+            Assert.Equal(HttpStatusCode.NoContent, (await _client.SendAsync(delReq)).StatusCode);
         }
     }
 }
