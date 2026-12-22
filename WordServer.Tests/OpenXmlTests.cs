@@ -761,5 +761,121 @@ namespace WordServer.Tests
             Assert.Throws<InvalidDataException>(() =>
                 OpenXmlTemplateExtractor.ExtractDocumentFromStream(readStream, "bomb.docx"));
         }
+
+        [Fact]
+        public async Task MixedRunsParagraph_PutSaveExportDocxAndExtract_PreservesPerWordBoldAndExplicitReset()
+        {
+            var docId = $"doc-mixed-runs-{Guid.NewGuid():N}".Substring(0, 24);
+            var initialDoc = new DocumentDto
+            {
+                Id = docId,
+                Title = "Документ со смешанным начертанием",
+                Content = new DocumentContentDto
+                {
+                    SuppressAutoTitle = true,
+                    Blocks = new List<DocumentBlockDto>
+                    {
+                        new()
+                        {
+                            Type = "paragraph",
+                            Paragraph = new ParagraphDto
+                            {
+                                Style = "Normal",
+                                Text = "по дисциплине «Алгоритмизация и программирование»"
+                            }
+                        }
+                    }
+                },
+                Settings = new DocumentSettingsDto { Font = "Times New Roman", FontSize = 14 }
+            };
+
+            var createReq = new HttpRequestMessage(HttpMethod.Post, "/api/documents");
+            createReq.Headers.Add("X-API-Key", ValidApiKey);
+            createReq.Content = new StringContent(JsonSerializer.Serialize(initialDoc, JsonOptions), Encoding.UTF8, "application/json");
+            Assert.Equal(HttpStatusCode.Created, (await _client.SendAsync(createReq)).StatusCode);
+
+            // Simulate web editor PUT after highlighting only "Алгоритмизация" and clicking Bold (B)
+            var updatedDoc = new DocumentDto
+            {
+                Id = docId,
+                Title = initialDoc.Title,
+                Content = new DocumentContentDto
+                {
+                    SuppressAutoTitle = true,
+                    Blocks = new List<DocumentBlockDto>
+                    {
+                        new()
+                        {
+                            Type = "paragraph",
+                            Paragraph = new ParagraphDto
+                            {
+                                Style = "Normal",
+                                Text = "по дисциплине «Алгоритмизация и программирование»",
+                                Runs = new List<TextRunDto>
+                                {
+                                    new() { Text = "по дисциплине «", Bold = false, FontName = "Times New Roman", FontSize = 14 },
+                                    new() { Text = "Алгоритмизация", Bold = true, FontName = "Times New Roman", FontSize = 14 },
+                                    new() { Text = " и программирование»", Bold = false, FontName = "Times New Roman", FontSize = 14 }
+                                }
+                            }
+                        }
+                    }
+                },
+                Settings = initialDoc.Settings
+            };
+
+            var putReq = new HttpRequestMessage(HttpMethod.Put, $"/api/documents/{docId}");
+            putReq.Headers.Add("X-API-Key", ValidApiKey);
+            putReq.Content = new StringContent(JsonSerializer.Serialize(updatedDoc, JsonOptions), Encoding.UTF8, "application/json");
+            var putResp = await _client.SendAsync(putReq);
+            Assert.Equal(HttpStatusCode.OK, putResp.StatusCode);
+
+            // Export .docx from server
+            var expReq = new HttpRequestMessage(HttpMethod.Get, $"/api/documents/{docId}/export-docx");
+            expReq.Headers.Add("X-API-Key", ValidApiKey);
+            var expResp = await _client.SendAsync(expReq);
+            Assert.Equal(HttpStatusCode.OK, expResp.StatusCode);
+
+            var docxBytes = await expResp.Content.ReadAsByteArrayAsync();
+
+            // Inspect raw word/document.xml for separate <w:r> elements with explicit <w:b w:val="0"/> and <w:b/>
+            using (var package = new ZipArchive(new MemoryStream(docxBytes), ZipArchiveMode.Read))
+            {
+                var xml = ReadXml(package);
+                var p = Assert.Single(xml.Descendants(W + "p"));
+                var rElems = p.Elements(W + "r").ToArray();
+                Assert.Equal(3, rElems.Length);
+
+                Assert.Equal("по дисциплине «", rElems[0].Value);
+                Assert.Equal("0", (string?)rElems[0].Element(W + "rPr")?.Element(W + "b")?.Attribute(W + "val"));
+
+                Assert.Equal("Алгоритмизация", rElems[1].Value);
+                var boldEl = rElems[1].Element(W + "rPr")?.Element(W + "b");
+                Assert.NotNull(boldEl);
+                Assert.Null(boldEl!.Attribute(W + "val"));
+
+                Assert.Equal(" и программирование»", rElems[2].Value);
+                Assert.Equal("0", (string?)rElems[2].Element(W + "rPr")?.Element(W + "b")?.Attribute(W + "val"));
+            }
+
+            // Round-trip via OpenXmlTemplateExtractor
+            using (var ms = new MemoryStream(docxBytes))
+            {
+                var extracted = OpenXmlTemplateExtractor.ExtractDocumentFromStream(ms, $"{docId}.docx", docId);
+                var extractedPara = Assert.Single(extracted.Content.Paragraphs);
+                Assert.Equal("по дисциплине «Алгоритмизация и программирование»", extractedPara.Text);
+                Assert.NotNull(extractedPara.Runs);
+                Assert.Equal(3, extractedPara.Runs!.Count);
+
+                Assert.Equal("по дисциплине «", extractedPara.Runs[0].Text);
+                Assert.False(extractedPara.Runs[0].Bold);
+
+                Assert.Equal("Алгоритмизация", extractedPara.Runs[1].Text);
+                Assert.True(extractedPara.Runs[1].Bold);
+
+                Assert.Equal(" и программирование»", extractedPara.Runs[2].Text);
+                Assert.False(extractedPara.Runs[2].Bold);
+            }
+        }
     }
 }

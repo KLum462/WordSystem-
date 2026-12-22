@@ -818,14 +818,496 @@
     syncFormatBarWithActiveParagraph();
   }
 
-  function getParaFormattingState(para) {
+  const RUN_STYLE_PROPS = [
+    "fontName",
+    "fontSize",
+    "bold",
+    "italic",
+    "underline",
+    "allCaps",
+    "colorHex",
+    "letterSpacingPt"
+  ];
+
+  function isEditableTextRun(r) {
+    return Boolean(r && !(r.image && r.image.base64Data) && !r.fieldCode && !r.mathLatex);
+  }
+
+  function cloneRunStyleProps(run) {
+    const out = {};
+    if (!run) return out;
+    for (const k of RUN_STYLE_PROPS) {
+      if (run[k] !== undefined && run[k] !== null) {
+        out[k] = run[k];
+      }
+    }
+    return out;
+  }
+
+  function runStyleEquals(a, b) {
+    for (const k of RUN_STYLE_PROPS) {
+      const va = a && a[k] !== undefined ? a[k] : null;
+      const vb = b && b[k] !== undefined ? b[k] : null;
+      if (va !== vb) return false;
+    }
+    return true;
+  }
+
+  function mergeAdjacentTextRuns(runs) {
+    const nonEmpty = [];
+    for (const r of runs || []) {
+      const txt = String(r?.text ?? "");
+      if (txt.length === 0) continue;
+      const item = Object.assign(cloneRunStyleProps(r), { text: txt });
+      if (nonEmpty.length > 0 && runStyleEquals(nonEmpty[nonEmpty.length - 1], item)) {
+        nonEmpty[nonEmpty.length - 1].text += item.text;
+      } else {
+        nonEmpty.push(item);
+      }
+    }
+    if (nonEmpty.length === 0) {
+      const fallbackStyle = runs && runs.length > 0 ? cloneRunStyleProps(runs[0]) : {};
+      return [Object.assign(fallbackStyle, { text: "" })];
+    }
+    return nonEmpty;
+  }
+
+  function getParagraphTextRuns(para) {
+    if (!para) return [{ text: "" }];
+    if (Array.isArray(para.runs) && para.runs.length > 0) {
+      const textRuns = para.runs
+        .filter(isEditableTextRun)
+        .map(r => Object.assign(cloneRunStyleProps(r), { text: String(r.text ?? "") }));
+      if (textRuns.length > 0) return textRuns;
+      const hasMath = para.runs.some(r => r.mathLatex);
+      if (hasMath) return [{ text: "" }];
+      return [{ text: String(para.text ?? "") }];
+    }
+    return [{ text: String(para.text ?? "") }];
+  }
+
+  function replaceParagraphTextRunsKeepingSpecial(para, newTextRuns) {
+    const mergedTextRuns = mergeAdjacentTextRuns(newTextRuns);
+    const fullText = mergedTextRuns.map(r => r.text || "").join("");
+    para.text = fullText;
+
+    const existingRuns = Array.isArray(para.runs) ? para.runs : [];
+    const hasImages = existingRuns.some(r => r.image && r.image.base64Data);
+    const hasFields = existingRuns.some(r => r.fieldCode);
+    const hasMath = existingRuns.some(r => r.mathLatex);
+    const hasSpecial = hasImages || hasFields || hasMath;
+    para.isEmpty = (!fullText.trim() && !hasSpecial) ? true : null;
+
+    if (!hasSpecial) {
+      para.runs = mergedTextRuns;
+      return;
+    }
+
+    const leadingSpecial = [];
+    const trailingSpecial = [];
+    let seenEditable = false;
+    for (const r of existingRuns) {
+      if (isEditableTextRun(r)) {
+        seenEditable = true;
+      } else if (!seenEditable) {
+        leadingSpecial.push(r);
+      } else {
+        trailingSpecial.push(r);
+      }
+    }
+
+    const effectiveTextRuns = fullText.length > 0 ? mergedTextRuns : [];
+    para.runs = [...leadingSpecial, ...effectiveTextRuns, ...trailingSpecial];
+  }
+
+  function getEffectiveRunProp(run, para, pEl, propName) {
+    if (run && typeof run[propName] === "boolean") {
+      return run[propName];
+    }
+    if (pEl) {
+      const cs = window.getComputedStyle(pEl);
+      if (propName === "bold") {
+        const fw = parseInt(cs.fontWeight, 10);
+        if (!Number.isNaN(fw)) return fw >= 600;
+        return cs.fontWeight === "bold" || cs.fontWeight === "bolder";
+      }
+      if (propName === "italic") {
+        return cs.fontStyle === "italic" || cs.fontStyle === "oblique";
+      }
+    }
+    if (propName === "bold") {
+      return detectHeadingLevel(para) > 0;
+    }
+    return false;
+  }
+
+  function getNodeTextLengthInEditable(node, isFirstChildOfBlock = true) {
+    if (!node) return 0;
+    if (node.nodeType === Node.TEXT_NODE) {
+      return (node.nodeValue || "").replace(/\r\n/g, "\n").length;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return 0;
+    const tag = node.tagName;
+    if (tag === "BR") return 1;
+    let total = 0;
+    const isBlock = tag === "DIV" || tag === "P";
+    if (isBlock && !isFirstChildOfBlock) total += 1;
+    const children = node.childNodes;
+    if (isBlock && children.length === 1 && children[0].nodeType === Node.ELEMENT_NODE && children[0].tagName === "BR") {
+      return total;
+    }
+    for (let i = 0; i < children.length; i++) {
+      total += getNodeTextLengthInEditable(children[i], i === 0);
+    }
+    return total;
+  }
+
+  function computeOffsetInRoot(rootEl, targetContainer, targetOffset) {
+    const walkState = { pos: 0, found: false, result: 0 };
+
+    function visit(node, isFirstChild) {
+      if (walkState.found || !node) return;
+
+      if (node === targetContainer) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const slice = (node.nodeValue || "").slice(0, targetOffset).replace(/\r\n/g, "\n");
+          walkState.result = walkState.pos + slice.length;
+        } else {
+          const children = node.childNodes;
+          const limit = Math.min(targetOffset, children.length);
+          for (let i = 0; i < limit; i++) {
+            walkState.pos += getNodeTextLengthInEditable(children[i], i === 0);
+          }
+          walkState.result = walkState.pos;
+        }
+        walkState.found = true;
+        return;
+      }
+
+      if (node.nodeType === Node.TEXT_NODE) {
+        walkState.pos += (node.nodeValue || "").replace(/\r\n/g, "\n").length;
+        return;
+      }
+
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+      const tag = node.tagName;
+      if (tag === "BR") {
+        walkState.pos += 1;
+        return;
+      }
+
+      const isBlock = node !== rootEl && (tag === "DIV" || tag === "P");
+      if (isBlock && !isFirstChild) {
+        walkState.pos += 1;
+      }
+
+      const children = node.childNodes;
+      if (isBlock && children.length === 1 && children[0].nodeType === Node.ELEMENT_NODE && children[0].tagName === "BR") {
+        if (children[0] === targetContainer) {
+          walkState.result = walkState.pos;
+          walkState.found = true;
+        }
+        return;
+      }
+
+      for (let i = 0; i < children.length; i++) {
+        visit(children[i], i === 0);
+        if (walkState.found) return;
+      }
+    }
+
+    visit(rootEl, true);
+    return walkState.found ? walkState.result : null;
+  }
+
+  function getSelectionOffsetsInElement(rootEl) {
+    if (!rootEl) return null;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    const range = sel.getRangeAt(0);
+    if (!rootEl.contains(range.startContainer) || !rootEl.contains(range.endContainer)) {
+      return null;
+    }
+    const start = computeOffsetInRoot(rootEl, range.startContainer, range.startOffset);
+    const end = computeOffsetInRoot(rootEl, range.endContainer, range.endOffset);
+    if (start === null || end === null) return null;
+    return start <= end ? { start, end } : { start: end, end: start };
+  }
+
+  function resolveDomPointForOffset(rootEl, targetOffset, preferNextOnBoundary) {
+    let pos = 0;
+    let fallback = { node: rootEl, offset: rootEl.childNodes.length };
+    let matched = null;
+
+    function visit(node, isFirstChild) {
+      if (matched || !node) return;
+
+      if (node.nodeType === Node.TEXT_NODE) {
+        const len = (node.nodeValue || "").length;
+        if (targetOffset < pos + len || (targetOffset === pos + len && !preferNextOnBoundary)) {
+          matched = { node, offset: Math.max(0, Math.min(len, targetOffset - pos)) };
+          return;
+        }
+        fallback = { node, offset: len };
+        pos += len;
+        return;
+      }
+
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+      const tag = node.tagName;
+      if (tag === "BR") {
+        const parent = node.parentNode;
+        const idx = parent ? Array.prototype.indexOf.call(parent.childNodes, node) : 0;
+        if (targetOffset <= pos) {
+          matched = { node: parent || rootEl, offset: idx };
+          return;
+        }
+        if (targetOffset === pos + 1 && !preferNextOnBoundary) {
+          matched = { node: parent || rootEl, offset: idx + 1 };
+          return;
+        }
+        fallback = { node: parent || rootEl, offset: idx + 1 };
+        pos += 1;
+        return;
+      }
+
+      const isBlock = node !== rootEl && (tag === "DIV" || tag === "P");
+      if (isBlock && !isFirstChild) {
+        if (targetOffset <= pos) {
+          matched = { node, offset: 0 };
+          return;
+        }
+        pos += 1;
+      }
+
+      const children = node.childNodes;
+      for (let i = 0; i < children.length; i++) {
+        visit(children[i], i === 0);
+        if (matched) return;
+      }
+    }
+
+    visit(rootEl, true);
+    return matched || fallback;
+  }
+
+  function restoreSelectionOffsetsInElement(rootEl, start, end) {
+    if (!rootEl) return;
+    const safeStart = Math.max(0, start);
+    const safeEnd = Math.max(safeStart, end);
+    const isRange = safeStart < safeEnd;
+
+    const startPt = resolveDomPointForOffset(rootEl, safeStart, isRange);
+    const endPt = isRange ? resolveDomPointForOffset(rootEl, safeEnd, false) : startPt;
+
+    try {
+      rootEl.focus({ preventScroll: true });
+    } catch {
+      rootEl.focus();
+    }
+
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    range.setStart(startPt.node, startPt.offset);
+    range.setEnd(endPt.node, endPt.offset);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  function renderEditableRunsIntoSpan(editSpan, para) {
+    editSpan.innerHTML = "";
+    const textRuns = getParagraphTextRuns(para);
+    const runsToRender = textRuns.length > 0 ? textRuns : [{ text: "" }];
+
+    for (const run of runsToRender) {
+      const segSpan = document.createElement("span");
+      segSpan.dataset.runSeg = "1";
+      segSpan.dataset.runStyle = JSON.stringify(cloneRunStyleProps(run));
+      applyRunStyleToSpan(segSpan, run);
+
+      const text = String(run.text ?? "").replace(/\r\n/g, "\n");
+      const lines = text.split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        if (i > 0) {
+          segSpan.appendChild(document.createElement("br"));
+        }
+        if (lines[i].length > 0 || lines.length === 1) {
+          segSpan.appendChild(document.createTextNode(lines[i]));
+        }
+      }
+
+      editSpan.appendChild(segSpan);
+    }
+  }
+
+  function syncParagraphRunsFromEditSpan(para, editSpan) {
+    if (!para || !editSpan) return;
+    const collected = [];
+    let hasEmittedContent = false;
+
+    function walk(node, inheritedStyle, isFirstChild) {
+      if (!node) return;
+
+      if (node.nodeType === Node.TEXT_NODE) {
+        const val = (node.nodeValue || "").replace(/\r\n/g, "\n");
+        if (val.length > 0) {
+          collected.push(Object.assign({}, inheritedStyle, { text: val }));
+          hasEmittedContent = true;
+        }
+        return;
+      }
+
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+      const tag = node.tagName;
+      if (tag === "BR") {
+        collected.push(Object.assign({}, inheritedStyle, { text: "\n" }));
+        hasEmittedContent = true;
+        return;
+      }
+
+      const style = Object.assign({}, inheritedStyle);
+      if (node !== editSpan) {
+        if (node.dataset && node.dataset.runStyle) {
+          try {
+            const parsed = JSON.parse(node.dataset.runStyle);
+            Object.assign(style, cloneRunStyleProps(parsed));
+          } catch {
+            // ignore invalid dataset json
+          }
+        } else {
+          const fw = node.style?.fontWeight;
+          if (fw === "bold" || fw === "bolder" || parseInt(fw, 10) >= 600) style.bold = true;
+          else if (fw === "normal" || (fw && parseInt(fw, 10) <= 400)) style.bold = false;
+
+          const fs = node.style?.fontStyle;
+          if (fs === "italic" || fs === "oblique") style.italic = true;
+          else if (fs === "normal") style.italic = false;
+        }
+
+        if (tag === "B" || tag === "STRONG") style.bold = true;
+        if (tag === "I" || tag === "EM") style.italic = true;
+        if (tag === "U") style.underline = true;
+      }
+
+      const isBlock = node !== editSpan && (tag === "DIV" || tag === "P");
+      if (isBlock && !isFirstChild && hasEmittedContent) {
+        collected.push(Object.assign({}, style, { text: "\n" }));
+      }
+
+      const children = node.childNodes;
+      if (isBlock && children.length === 1 && children[0].nodeType === Node.ELEMENT_NODE && children[0].tagName === "BR") {
+        hasEmittedContent = true;
+        return;
+      }
+
+      for (let i = 0; i < children.length; i++) {
+        walk(children[i], style, i === 0);
+      }
+    }
+
+    const firstTemplate = getParagraphTextRuns(para)[0];
+    const baseStyle = firstTemplate ? cloneRunStyleProps(firstTemplate) : {};
+    walk(editSpan, baseStyle, true);
+
+    replaceParagraphTextRunsKeepingSpecial(para, collected);
+  }
+
+  function insertPlainTextAtSelection(rootEl, plainText) {
+    const normalized = String(plainText || "").replace(/\r\n/g, "\n");
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !rootEl.contains(sel.getRangeAt(0).startContainer)) {
+      rootEl.appendChild(document.createTextNode(normalized));
+      return;
+    }
+
+    const range = sel.getRangeAt(0);
+    range.deleteContents();
+
+    const frag = document.createDocumentFragment();
+    const lines = normalized.split("\n");
+    let lastNode = null;
+    for (let i = 0; i < lines.length; i++) {
+      if (i > 0) {
+        lastNode = document.createElement("br");
+        frag.appendChild(lastNode);
+      }
+      if (lines[i].length > 0 || lines.length === 1) {
+        lastNode = document.createTextNode(lines[i]);
+        frag.appendChild(lastNode);
+      }
+    }
+
+    range.insertNode(frag);
+    if (lastNode) {
+      const nextRange = document.createRange();
+      if (lastNode.nodeType === Node.TEXT_NODE) {
+        nextRange.setStart(lastNode, lastNode.nodeValue.length);
+      } else {
+        nextRange.setStartAfter(lastNode);
+      }
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+    }
+  }
+
+  function sliceTextRunsForRange(textRuns, selStart, selEnd) {
+    const slices = [];
+    let cursor = 0;
+    for (const run of textRuns) {
+      const txt = String(run.text ?? "");
+      const runStart = cursor;
+      const runEnd = cursor + txt.length;
+      cursor = runEnd;
+
+      if (txt.length === 0) continue;
+
+      const cuts = [runStart, runEnd];
+      if (selStart > runStart && selStart < runEnd) cuts.push(selStart);
+      if (selEnd > runStart && selEnd < runEnd) cuts.push(selEnd);
+      cuts.sort((a, b) => a - b);
+
+      for (let i = 0; i < cuts.length - 1; i++) {
+        const a = cuts[i];
+        const b = cuts[i + 1];
+        if (b <= a) continue;
+        const pieceText = txt.slice(a - runStart, b - runStart);
+        const inSelection = a >= selStart && b <= selEnd;
+        slices.push({
+          run: Object.assign(cloneRunStyleProps(run), { text: pieceText }),
+          inSelection
+        });
+      }
+    }
+    return slices;
+  }
+
+  function getParaFormattingState(para, pEl = null, editSpan = null) {
     const lvl = detectHeadingLevel(para);
     const styleVal = lvl === 1 ? "Heading1" : lvl === 2 ? "Heading2" : lvl === 3 ? "Heading3" : "Normal";
     const align = para.alignment || "Left";
-    const textRuns = Array.isArray(para.runs) ? para.runs.filter(r => !r.image && !r.fieldCode && !r.mathLatex) : [];
-    const bold = textRuns.length > 0 ? textRuns.every(r => Boolean(r.bold)) : false;
-    const italic = textRuns.length > 0 ? textRuns.every(r => Boolean(r.italic)) : false;
-    return { styleVal, align, bold, italic };
+    const textRuns = getParagraphTextRuns(para);
+    const sel = editSpan ? getSelectionOffsetsInElement(editSpan) : null;
+
+    if (sel && sel.start < sel.end) {
+      const selectedSlices = sliceTextRunsForRange(textRuns, sel.start, sel.end).filter(s => s.inSelection);
+      if (selectedSlices.length > 0) {
+        const bold = selectedSlices.every(s => getEffectiveRunProp(s.run, para, pEl, "bold"));
+        const italic = selectedSlices.every(s => getEffectiveRunProp(s.run, para, pEl, "italic"));
+        const selectedText = selectedSlices.map(s => s.run.text).join("");
+        return { styleVal, align, bold, italic, selectedText };
+      }
+    }
+
+    const nonEmptyRuns = textRuns.filter(r => (r.text || "").length > 0);
+    const targetRuns = nonEmptyRuns.length > 0 ? nonEmptyRuns : textRuns;
+    const bold = targetRuns.length > 0 ? targetRuns.every(r => getEffectiveRunProp(r, para, pEl, "bold")) : false;
+    const italic = targetRuns.length > 0 ? targetRuns.every(r => getEffectiveRunProp(r, para, pEl, "italic")) : false;
+    return { styleVal, align, bold, italic, selectedText: "" };
   }
 
   function syncFormatBarWithActiveParagraph() {
@@ -838,23 +1320,22 @@
       return;
     }
 
-    const { para } = state.activePara;
-    const fmt = getParaFormattingState(para);
+    const { para, pEl, editSpan } = state.activePara;
+    const fmt = getParaFormattingState(para, pEl, editSpan);
     fmtStyleSelect.value = fmt.styleVal;
     fmtBoldBtn.classList.toggle("active", fmt.bold);
     fmtItalicBtn.classList.toggle("active", fmt.italic);
     fmtAlignBtns.forEach(b => b.classList.toggle("active", b.dataset.align === fmt.align));
-    const preview = (para.text || "").trim().slice(0, 28);
-    fmtHint.textContent = preview ? `Активный абзац: «${preview}${para.text.trim().length > 28 ? "…" : ""}»` : "Активный абзац";
-  }
-
-  function ensureParagraphTextRuns(para) {
-    if (!Array.isArray(para.runs) || para.runs.length === 0) {
-      para.runs = [{ text: para.text || "" }];
-    } else if (!para.runs.some(r => !r.image && !r.fieldCode && !r.mathLatex)) {
-      para.runs.push({ text: para.text || "" });
+    if (fmt.selectedText) {
+      const trimmed = fmt.selectedText.trim();
+      const snippet = trimmed.slice(0, 28);
+      fmtHint.textContent = snippet
+        ? `Выделено: «${snippet}${trimmed.length > 28 ? "…" : ""}»`
+        : "Выделен фрагмент текста";
+    } else {
+      const preview = (para.text || "").trim().slice(0, 28);
+      fmtHint.textContent = preview ? `Активный абзац: «${preview}${para.text.trim().length > 28 ? "…" : ""}»` : "Активный абзац";
     }
-    return para.runs.filter(r => !r.image && !r.fieldCode && !r.mathLatex);
   }
 
   function applyParagraphStyleFromToolbar(newStyle) {
@@ -891,15 +1372,50 @@
       showToast("Сначала кликните по абзацу на листе.", true);
       return;
     }
-    const { para, editSpan } = state.activePara;
-    const textRuns = ensureParagraphTextRuns(para);
-    const nextVal = !textRuns.every(r => Boolean(r[propName]));
-    for (const r of textRuns) {
-      r[propName] = nextVal ? true : null;
-    }
+    const { para, pEl, editSpan } = state.activePara;
     if (editSpan) {
-      if (propName === "bold") editSpan.style.fontWeight = nextVal ? "700" : "400";
-      if (propName === "italic") editSpan.style.fontStyle = nextVal ? "italic" : "normal";
+      syncParagraphRunsFromEditSpan(para, editSpan);
+    }
+
+    const sel = editSpan ? getSelectionOffsetsInElement(editSpan) : null;
+    const textRuns = getParagraphTextRuns(para);
+
+    if (sel && sel.start < sel.end) {
+      const slices = sliceTextRunsForRange(textRuns, sel.start, sel.end);
+      const selectedSlices = slices.filter(s => s.inSelection);
+      if (selectedSlices.length > 0) {
+        const allHaveProp = selectedSlices.every(s => getEffectiveRunProp(s.run, para, pEl, propName));
+        const nextVal = !allHaveProp;
+        for (const s of selectedSlices) {
+          s.run[propName] = nextVal;
+        }
+        replaceParagraphTextRunsKeepingSpecial(para, slices.map(s => s.run));
+        if (editSpan) {
+          renderEditableRunsIntoSpan(editSpan, para);
+          restoreSelectionOffsetsInElement(editSpan, sel.start, sel.end);
+        }
+        markDirty();
+        syncFormatBarWithActiveParagraph();
+        return;
+      }
+    }
+
+    // No active selection range -> toggle property across the entire paragraph
+    const nonEmptyRuns = textRuns.filter(r => (r.text || "").length > 0);
+    const checkRuns = nonEmptyRuns.length > 0 ? nonEmptyRuns : textRuns;
+    const allHaveProp = checkRuns.length > 0 && checkRuns.every(r => getEffectiveRunProp(r, para, pEl, propName));
+    const nextVal = !allHaveProp;
+    const updatedRuns = textRuns.map(r => Object.assign(cloneRunStyleProps(r), {
+      text: r.text || "",
+      [propName]: nextVal
+    }));
+    replaceParagraphTextRunsKeepingSpecial(para, updatedRuns);
+
+    if (editSpan) {
+      renderEditableRunsIntoSpan(editSpan, para);
+      if (sel) {
+        restoreSelectionOffsetsInElement(editSpan, sel.start, sel.end);
+      }
     }
     markDirty();
     syncFormatBarWithActiveParagraph();
@@ -1571,7 +2087,7 @@
     return count;
   }
 
-  function attachInlineTextEditor(el, initialText, onChange) {
+  function attachInlineTextEditor(el, initialText, onChange, opts = {}) {
     el.contentEditable = "true";
     el.spellcheck = true;
     el.classList.add("editable-text");
@@ -1579,15 +2095,35 @@
 
     el.addEventListener("paste", (e) => {
       e.preventDefault();
-      const plain = (e.clipboardData || window.clipboardData).getData("text/plain");
-      document.execCommand("insertText", false, plain);
+      const plain = (e.clipboardData || window.clipboardData).getData("text/plain") || "";
+      insertPlainTextAtSelection(el, plain);
+      const value = (el.innerText || "").replace(/\r\n/g, "\n").replace(/\n$/, "");
+      onChange(value);
+      markDirty();
+      if (opts.onSelectionUpdate) opts.onSelectionUpdate();
     });
 
     el.addEventListener("input", () => {
       const value = (el.innerText || "").replace(/\r\n/g, "\n").replace(/\n$/, "");
       onChange(value);
       markDirty();
+      if (opts.onSelectionUpdate) opts.onSelectionUpdate();
     });
+
+    if (opts.onShortcut) {
+      el.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+          const k = (e.key || "").toLowerCase();
+          if (e.code === "KeyB" || k === "b") {
+            e.preventDefault();
+            opts.onShortcut("bold");
+          } else if (e.code === "KeyI" || k === "i") {
+            e.preventDefault();
+            opts.onShortcut("italic");
+          }
+        }
+      });
+    }
   }
 
   function renderParagraph(p, pageCtx = null, opts = {}) {
@@ -1670,15 +2206,28 @@
           if (effectiveCc?.placeholderText) editSpan.dataset.ccPlaceholder = effectiveCc.placeholderText;
         }
 
-        const firstStyledRun = hasRuns ? p.runs.find(r => !r.image && !r.fieldCode && !r.mathLatex) : null;
-        if (firstStyledRun) applyRunStyleToSpan(editSpan, firstStyledRun);
-
-        editSpan.textContent = currentText;
-        attachInlineTextEditor(editSpan, currentText, (val) => {
-          updateParagraphTextLossless(p, val);
+        renderEditableRunsIntoSpan(editSpan, p);
+        attachInlineTextEditor(editSpan, currentText, () => {
+          syncParagraphRunsFromEditSpan(p, editSpan);
+        }, {
+          onSelectionUpdate: () => {
+            if (state.activePara && state.activePara.editSpan === editSpan) {
+              syncFormatBarWithActiveParagraph();
+            }
+          },
+          onShortcut: (propName) => {
+            setActiveParagraph(p, el, editSpan);
+            toggleParagraphRunPropFromToolbar(propName);
+          }
         });
         editSpan.addEventListener("focus", () => setActiveParagraph(p, el, editSpan));
         editSpan.addEventListener("click", () => setActiveParagraph(p, el, editSpan));
+        editSpan.addEventListener("mouseup", () => setActiveParagraph(p, el, editSpan));
+        editSpan.addEventListener("keyup", () => {
+          if (state.activePara && state.activePara.editSpan === editSpan) {
+            syncFormatBarWithActiveParagraph();
+          }
+        });
         target.appendChild(editSpan);
       }
 
@@ -1776,8 +2325,10 @@
   }
 
   function applyRunStyleToSpan(span, run) {
-    if (run.bold) span.style.fontWeight = "700";
-    if (run.italic) span.style.fontStyle = "italic";
+    if (run.bold === true) span.style.fontWeight = "700";
+    else if (run.bold === false) span.style.fontWeight = "400";
+    if (run.italic === true) span.style.fontStyle = "italic";
+    else if (run.italic === false) span.style.fontStyle = "normal";
     if (run.underline) span.style.textDecoration = "underline";
     if (run.allCaps) span.style.textTransform = "uppercase";
     if (run.fontName) span.style.fontFamily = `"${run.fontName}", serif`;
@@ -4572,6 +5123,16 @@
     });
   });
   fmtInsertFormulaBtn.addEventListener("click", insertFormulaIntoDraft);
+
+  document.addEventListener("selectionchange", () => {
+    if (!state.isEditing || !state.activePara?.editSpan) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (state.activePara.editSpan.contains(range.startContainer) && state.activePara.editSpan.contains(range.endContainer)) {
+      syncFormatBarWithActiveParagraph();
+    }
+  });
 
   editTitleInput.addEventListener("input", () => {
     if (!state.isEditing || !state.draft) return;
